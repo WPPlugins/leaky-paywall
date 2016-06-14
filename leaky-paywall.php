@@ -9,11 +9,11 @@
 /*
 Plugin Name: Leaky Paywall
 Plugin URI: https://zeen101.com/
-Description: A premium leaky paywall add-on for WordPress that allows you to sell metered access to your content.
+Description: The #1 metered paywall for WordPress. Sell subscriptions without sacrificing search and social visibility.
 Author: zeen101 Development Team
-Version: 3.8.0
+Version: 4.0.0
 Author URI: https://zeen101.com/
-Tags:
+Tags: memberships, subscriptions, restrict access, restrict content, paywall, stripe, paypal
 Text Domain: issuem-leaky-paywall
 */
 
@@ -23,7 +23,7 @@ if ( !defined( 'ZEEN101_STORE_URL' ) )
 	
 define( 'LEAKY_PAYWALL_NAME', 		'Leaky Paywall for WordPress' );
 define( 'LEAKY_PAYWALL_SLUG', 		'leaky-paywall' );
-define( 'LEAKY_PAYWALL_VERSION',	'3.8.0' );
+define( 'LEAKY_PAYWALL_VERSION',	'4.0.0' );
 define( 'LEAKY_PAYWALL_DB_VERSION',	'1.0.4' );
 define( 'LEAKY_PAYWALL_URL',		plugin_dir_url( __FILE__ ) );
 define( 'LEAKY_PAYWALL_PATH', 		plugin_dir_path( __FILE__ ) );
@@ -35,7 +35,6 @@ if ( !defined( 'PAYPAL_LIVE_URL' ) )
 if ( !defined( 'PAYPAL_SANDBOX_URL' ) )
 	define( 'PAYPAL_SANDBOX_URL', 'https://www.sandbox.paypal.com/' );
 if ( !defined( 'PAYPAL_PAYMENT_SANDBOX_URL' ) )
-
 	define( 'PAYPAL_PAYMENT_SANDBOX_URL', 'https://www.sandbox.paypal.com/cgi-bin/webscr' );
 if ( !defined( 'PAYPAL_PAYMENT_LIVE_URL' ) )
 	define( 'PAYPAL_PAYMENT_LIVE_URL', 'https://www.paypal.com/cgi-bin/webscr' );
@@ -71,7 +70,23 @@ function leaky_paywall_plugins_loaded() {
 		require_once( 'subscriber-table.php' );
 		require_once( 'metaboxes.php' );
 		require_once( 'include/admin/dashboard-widgets.php' );
-			
+
+		// error tracking
+		include( LEAKY_PAYWALL_PATH . 'include/error-tracking.php' );
+
+		// registration
+		include( LEAKY_PAYWALL_PATH . 'include/registration-functions.php' );
+
+		// gateways
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/gateway-functions.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/stripe/functions.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/paypal/functions.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway-stripe.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway-stripe-checkout.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway-paypal.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateways.php' );
+
 		//Internationalization
 		load_plugin_textdomain( 'issuem-leaky-paywall', false, LEAKY_PAYWALL_REL_DIR . '/i18n/' );
 			

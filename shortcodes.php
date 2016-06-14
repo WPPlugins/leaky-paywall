@@ -93,6 +93,10 @@ if ( !function_exists( 'do_leaky_paywall_subscription' ) ) {
 		
 		if ( isset( $_REQUEST['issuem-leaky-paywall-free-form'] ) )
 			return leaky_paywall_free_registration_form();
+			
+		if ( !empty( $_REQUEST['level_id'] ) ) {
+			return do_leaky_paywall_register_form();
+		}
 		
 		$settings = get_leaky_paywall_settings();
 		$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
@@ -534,3 +538,145 @@ if ( !function_exists( 'do_leaky_paywall_profile' ) ) {
 	add_shortcode( 'leaky_paywall_profile', 'do_leaky_paywall_profile' );
 	
 }
+
+/**
+ * Outputs the default Leaky Paywall register form
+ *
+ * @since 3.7.0
+ */
+function do_leaky_paywall_register_form() {
+
+	$settings = get_leaky_paywall_settings();
+
+	$level_id = isset($_GET['level_id']) ? $_GET['level_id'] : null;
+
+	if ( is_null( $level_id ) ) {
+		$content .= '<p>Please <a href="' . get_page_link( $settings['page_for_subscription'] ) . '">go to the subscribe page</a> to choose a subscription level.</p>';
+		return $content;
+	}
+
+	$level = get_leaky_paywall_subscription_level( $level_id );
+
+	
+	$currency = $settings['leaky_paywall_currency'];
+	$publishable_key = 'on' === $settings['test_mode'] ? $settings['test_publishable_key'] : $settings['live_publishable_key'];
+
+	ob_start();
+
+	// show any error messages after form submission
+	leaky_paywall_show_error_messages( 'register' );
+		?>
+
+		<h3><?php printf( __( 'Your Subscription', 'leaky-paywall' ) ); ?></h3>
+
+		<ul>
+			<li><strong><?php printf( __( 'Subscription Name:', 'leaky-paywall' ) ); ?></strong> <?php echo $level['label']; ?></li>
+			<li><strong><?php printf( __( 'Subscription Length:', 'leaky-paywall' ) ); ?></strong> <?php echo $level['subscription_length_type'] == 'unlimited' ? 'Forever' : $level['interval_count'] . ' ' . $level['interval'] . 's'; ?>
+			<li><strong><?php printf( __( 'Recurring:', 'leaky-paywall' ) ); ?> </strong> <?php echo !empty( $level['recurring'] ) && $level['recurring'] == 'on' ? 'Yes' : 'No'; ?></li>
+			<li><strong><?php printf( __( 'Content Access:', 'leaky-paywall' ) ); ?></strong>
+				<ul>
+			<?php 
+				foreach( $level['post_types'] as $type ) {
+
+					if ( $type['allowed'] == 'unlimited' ) {
+						echo '<li>' . ucfirst( $type['allowed'] ) . ' ' . $type['post_type'] . 's</li>';
+					} else {
+						echo '<li>' . $type['allowed_value'] . ' ' . $type['post_type'] . 's</li>';
+					}
+					
+				}	
+			?>
+				</ul>
+			</li>
+			<li><strong><?php printf( __( 'Total:', 'leaky-paywall' ) ); ?></strong> $<?php echo $level['price']; ?></li>
+		</ul>
+
+		<form action="" method="POST" name="payment-form" id="leaky-paywall-payment-form" class="leaky-paywall-payment-form">
+		  <span class="payment-errors"></span>
+
+		  <div class="leaky-paywall-user-fields">
+
+			  <h3><?php printf( __( 'Your Details', 'leaky-paywall' ) ); ?></h3>
+
+			  <p class="form-row">
+			    <label for="first_name"><?php printf( __( 'First Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="text" size="20" name="first_name"/>
+			  </p>
+
+			  <p class="form-row">
+			    <label for="last_name"><?php printf( __( 'Last Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="text" size="20" name="last_name"/>
+			  </p>
+			 
+			  <p class="form-row">
+			    <label for="email_address"><?php printf( __( 'Email Address', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="text" size="20" name="email_address"/>
+			  </p>
+
+		  </div>
+
+		  <div class="leaky-paywall-account-fields">
+
+			  <h3><?php printf( __( 'Account Details', 'leaky-paywall' ) ); ?></h3>
+
+			  <p class="form-row">
+			    <label for="username"><?php printf( __( 'Username', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="text" size="20" name="username"/>
+			  </p>
+
+			  <p class="form-row">
+			    <label for="password"><?php printf( __( 'Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="password" size="20" name="password"/>
+			  </p>
+
+			  <p class="form-row">
+			    <label for="confirm_password"><?php printf( __( 'Confirm Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+			    <input type="password" size="20" name="confirm_password"/>
+			  </p>
+
+		  </div>
+
+		  <?php do_action( 'leaky_paywall_after_password_registration_field' ); ?>
+
+		  <?php 
+
+		  	$gateways = leaky_paywall_get_enabled_payment_gateways(); 
+
+		  	if ( $gateways && $level['price'] != 0 ) {
+
+		  		foreach( $gateways as $key => $gateway ) {
+
+		  			echo '<input type="hidden" name="gateway" value="' . esc_attr( $key ) . '" />';
+
+		  		}
+		  	} else {
+		  		echo '<input type="hidden" name="gateway" value="free_registration" />';
+		  	}
+
+		  ?>
+
+		  <input type="hidden" name="level_price" value="<?php echo $level['price']; ?>"/>
+		  <input type="hidden" name="currency" value="<?php echo $currency; ?>"/>
+		  <input type="hidden" name="description" value="<?php echo $level['label']; ?>"/>
+		  <input type="hidden" name="level_id" value="<?php echo $level_id; ?>"/>
+		  <input type="hidden" name="interval" value="<?php echo $level['interval']; ?>"/>
+		  <input type="hidden" name="interval_count" value="<?php echo $level['interval_count']; ?>"/>
+		  <input type="hidden" name="recurring" value="<?php echo empty( $level['recurring'] ) ? '' : $level['recurring']; ?>"/>
+		  <input type="hidden" name="site" value="<?php echo $level['site']; ?>"/>
+
+		  <input type="hidden" name="leaky_paywall_register_nonce" value="<?php echo wp_create_nonce('leaky-paywall-register-nonce' ); ?>"/>
+
+		  <?php do_action( 'leaky_paywall_before_registration_submit_field', $gateways ); ?>
+
+		  <button id="leaky-paywall-submit" type="submit"><?php printf( __( 'Subscribe', 'leaky-paywall' ) ); ?></button>
+		</form>
+
+		<?php 
+
+	$content = ob_get_contents();
+	ob_end_clean();
+
+	return $content; 
+
+}
+add_shortcode( 'leaky_paywall_register_form', 'do_leaky_paywall_register_form' );
