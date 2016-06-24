@@ -111,9 +111,9 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 			}
 
 			$customer_array = array(
-				'email' => $this->email,
-				'source'  => $_POST['stripeToken'],
-				'description'	=> $this->level_name
+				'email'       => $this->email,
+				'source'      => $_POST['stripeToken'],
+				'description' => $this->level_name
 			);
 
 			$customer_array = apply_filters( 'leaky_paywall_process_stripe_payment_customer_array', $customer_array );
@@ -148,15 +148,14 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 				if ( empty( $cu ) ) {
 					$cu = Stripe_Customer::create( $customer_array );
 				} else {
-					$cu->cards->create( array( 'card' => $_POST['stripeToken'] ) );
+					$cu->sources->create( array( 'source' => $_POST['stripeToken'] ) );
 				}
-
-
+				
 				$charge_array = array(
-					'customer'	=> $cu->id,
-					'amount'	=> number_format( $this->amount, 2, '', '' ), // format amount for Stripe
-					'currency'	=> apply_filters( 'leaky_paywall_stripe_currency', strtolower( $this->currency ) ),
-					'description'	=> $this->level_name,
+					'customer'    => $cu->id,
+					'amount'      => number_format( $this->amount, 2, '', '' ),
+					'currency'    => apply_filters( 'leaky_paywall_stripe_currency', strtolower( $this->currency ) ),
+					'description' => $this->level_name,
 				);
 
 				$charge = Stripe_Charge::create( $charge_array );
@@ -337,7 +336,9 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 			'secret_key'	=> $this->secret_key
 		);
 
-		$stripe_plan = leaky_paywall_get_stripe_plan( $level, $level_id, $plan_args );
+		if ( $level['subscription_length_type'] == 'limited' ) {
+			$stripe_plan = leaky_paywall_get_stripe_plan( $level, $level_id, $plan_args );
+		}
 
 		ob_start();
 		?>
