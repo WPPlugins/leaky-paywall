@@ -234,8 +234,9 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 							}
 							$expiration = time() + ( $settings['cookie_expiration'] * $multiplier );
 														
-							if ( !empty( $_COOKIE['issuem_lp' . $site] ) )
+							if ( !empty( $_COOKIE['issuem_lp' . $site] ) ) {
 								$available_content = maybe_unserialize( stripslashes( $_COOKIE['issuem_lp' . $site] ) );
+							}
 							
 							if ( empty( $available_content[$restricted_post_type] ) )
 								$available_content[$restricted_post_type] = array();							
@@ -273,11 +274,12 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 								}
 							
 							}
-							
+
 							$serialized_available_content = maybe_serialize( $available_content );
-							setcookie( 'issuem_lp' . $site, $serialized_available_content, $expiration, '/' );
-							$_COOKIE['issuem_lp' . $site] = $serialized_available_content;
-							
+
+							$cookie = setcookie( 'issuem_lp' . $site, $serialized_available_content, $expiration, '/' );
+							$_COOKIE['issuem_lp' . $site] = $serialized_available_content;	
+						
 						}
 						
 						return; //We don't need to process anything else after this
@@ -795,7 +797,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 					
 				
 
-				$settings = apply_filters( 'leaky_paywall_update_settings_settings', $settings );
+				$settings = apply_filters( 'leaky_paywall_update_settings_settings', $settings, $current_tab );
 				
 				$this->update_settings( $settings );
 				$settings_saved = true;
@@ -1218,10 +1220,8 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                        <?php $leaky_paywall_gateway_options = ob_get_clean(); ?>
 	                        <?php echo apply_filters( 'leaky_paywall_settings_page_gateway_options', $leaky_paywall_gateway_options ); ?>
 	                        
-	                       
+	                        <?php do_action( 'leaky_paywall_after_enabled_gateways', $settings ); ?>
 
-	                        
-	
 	                        </div>
 	                        
 	                    </div>
@@ -1263,7 +1263,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 		                    <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'issuem-leaky-paywall' ) ?>" />
 		                </p>
 
-			            <?php do_action( 'leaky_paywall_after_payments_settings' ); ?>
+			            <?php do_action( 'leaky_paywall_after_payments_settings', $settings ); ?>
 
 	                    <?php endif; // payment tabs ?>
 
@@ -1423,7 +1423,9 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                     	<?php do_action('leaky_paywall_before_licenses_settings'); ?>
 
 	                    	<h2><a href="https://zeen101.com/for-developers/leaky-paywall-add-ons/">Find out more about our add-ons</a></h2>
-
+							
+							<?php wp_nonce_field( 'verify', 'leaky_paywall_license_wpnonce' ); ?>
+							
 	                    	<?php do_action('leaky_paywall_after_licenses_settings'); ?>
 
 	                    <?php endif; ?>

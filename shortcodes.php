@@ -616,12 +616,12 @@ function do_leaky_paywall_register_form() {
 
 			  <p class="form-row">
 			    <label for="first_name"><?php printf( __( 'First Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-			    <input type="text" size="20" name="first_name"/>
+			    <input type="text" size="20" name="first_name" value="<?php leaky_paywall_old_form_value('first_name'); ?>" />
 			  </p>
 
 			  <p class="form-row">
 			    <label for="last_name"><?php printf( __( 'Last Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-			    <input type="text" size="20" name="last_name"/>
+			    <input type="text" size="20" name="last_name" value="<?php leaky_paywall_old_form_value('last_name'); ?>"/>
 			  </p>
 			 
 			  <p class="form-row">
@@ -671,7 +671,16 @@ function do_leaky_paywall_register_form() {
 
 		  ?>
 
-		  <input type="hidden" name="level_price" value="<?php echo number_format( $level['price'], 2 ); ?>"/>
+		  <?php 
+		  	if ( $level['price'] > 0 ) {
+		  		$level_price = number_format( $level['price'], 2 );
+		  	} else {
+		  		$level_price = 0;
+		  	}
+
+		  ?>
+
+		  <input type="hidden" name="level_price" value="<?php echo $level_price; ?>"/>
 		  <input type="hidden" name="currency" value="<?php echo $currency; ?>"/>
 		  <input type="hidden" name="description" value="<?php echo $level['label']; ?>"/>
 		  <input type="hidden" name="level_id" value="<?php echo $level_id; ?>"/>
