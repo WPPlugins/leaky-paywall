@@ -573,9 +573,13 @@ function do_leaky_paywall_register_form() {
 	if ( !empty( $userdata ) ) {
 		$email = $userdata->user_email;
 		$username = $userdata->user_login;
+		$first = $userdata->first_name;
+		$last = $userdata->last_name;
 	} else {
 		$email = '';
 		$username = '';
+		$first = leaky_paywall_old_form_value( 'first_name', false );
+		$last = leaky_paywall_old_form_value( 'last_name', false );
 	}
 	ob_start();
 
@@ -627,12 +631,12 @@ function do_leaky_paywall_register_form() {
 
 			  <p class="form-row">
 			    <label for="first_name"><?php printf( __( 'First Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-			    <input type="text" size="20" name="first_name" value="<?php leaky_paywall_old_form_value('first_name'); ?>" />
+			    <input type="text" size="20" name="first_name" value="<?php echo $first; ?>" />
 			  </p>
 
 			  <p class="form-row">
 			    <label for="last_name"><?php printf( __( 'Last Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-			    <input type="text" size="20" name="last_name" value="<?php leaky_paywall_old_form_value('last_name'); ?>"/>
+			    <input type="text" size="20" name="last_name" value="<?php echo $last; ?>"/>
 			  </p>
 			 
 			  <p class="form-row">
@@ -650,6 +654,8 @@ function do_leaky_paywall_register_form() {
 			    <label for="username"><?php printf( __( 'Username', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="text" size="20" name="username" value="<?php echo $username; ?>" <?php echo !empty( $username ) ? 'disabled="disabled"' : ''; ?>/>
 			  </p>
+			  
+			  <?php if ( !is_user_logged_in() ) { ?>
 
 			  <p class="form-row">
 			    <label for="password"><?php printf( __( 'Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
@@ -660,6 +666,8 @@ function do_leaky_paywall_register_form() {
 			    <label for="confirm_password"><?php printf( __( 'Confirm Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="password" size="20" name="confirm_password"/>
 			  </p>
+			  
+			  <?php } ?>
 
 		  </div>
 
