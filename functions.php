@@ -1945,7 +1945,7 @@ if ( !function_exists( 'leaky_paywall_email_subscription_status' ) ) {
 
             case 'new' :
 				
-				$message = $settings['new_email_body'];
+				$message = apply_filters( 'leaky_paywall_new_email_message', $settings['new_email_body'], $user_id );
 
                 if ( isset( $args ) ) {
                     // $message .= "\r\n" . 'Your username is: ' . $args['user_login'] . "\r\n";
@@ -2282,4 +2282,24 @@ function leaky_paywall_old_form_value( $input, $echo = true ) {
 		return $value;
 	}
 
+}
+
+
+/**
+ * Get the current site's selected currency symbol
+ *
+ * @since 4.5.2
+ * @return string
+ */
+if ( ! function_exists( 'leaky_paywall_get_current_currency_symbol' ) ) {
+
+	function leaky_paywall_get_current_currency_symbol() {
+
+		$settings = get_leaky_paywall_settings();
+		$currency = $settings['leaky_paywall_currency'];
+		$currencies = leaky_paywall_supported_currencies();
+
+		return $currencies[$currency]['symbol'];
+
+	}
 }

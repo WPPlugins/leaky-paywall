@@ -48,7 +48,7 @@ function leaky_paywall_process_registration() {
 	$user_data = leaky_paywall_validate_user_data();
 
 	// Validate extra fields in gateways
-	do_action( 'leaky_paywall_form_errors', $_POST );
+	do_action( 'leaky_paywall_form_errors', $_POST, $level_id );
 
 	// retrieve all error messages, if any
 	$errors = leaky_paywall_errors()->get_error_messages();
@@ -86,11 +86,17 @@ function leaky_paywall_process_registration() {
 	
 	if ( $user_data['id'] ) {
 
+		if ( isset( $_POST['plan_id'] ) ) {
+			$plan_id = sanitize_text_field( $_POST['plan_id'] );
+		} else {
+			$plan_id = '';
+		}
+
 		$meta = array(
 			'level_id' 			=> $level_id,
 			'price' 			=> sanitize_text_field( $_POST['level_price'] ),
 			'description' 		=> sanitize_text_field( $_POST['description'] ),
-			'plan' 				=> sanitize_text_field( $_POST['plan_id'] ),
+			'plan' 				=> $plan_id,
 			'created' 			=> date( 'Y-m-d H:i:s' ),
 			'subscriber_id' 	=> '',
 			'payment_gateway' 	=> $gateway,
@@ -118,7 +124,7 @@ function leaky_paywall_process_registration() {
 			
 		}
 		
-		do_action( 'leaky_paywall_form_processing', $_POST, $user_data['id'], $meta['price'], $mode, $site );
+		do_action( 'leaky_paywall_form_processing', $_POST, $user_data['id'], $meta['price'], $mode, $site, $level_id );
 
 		if ( $meta['price'] > '0' ) {
 
@@ -136,7 +142,7 @@ function leaky_paywall_process_registration() {
 				'last_name'			=> $user_data['last_name'],
 				'level_id'			=> $meta['level_id'],
 				'level_price'		=> sanitize_text_field( $_POST['level_price'] ),
-				'plan_id'			=> sanitize_text_field( $_POST['plan_id'] ),
+				'plan_id'			=> $plan_id,
 				'currency'			=> $settings['leaky_paywall_currency'],
 				'length'			=> sanitize_text_field( $_POST['interval_count'] ),
 				'length_unit'		=> sanitize_text_field( $_POST['interval'] ),
@@ -146,9 +152,11 @@ function leaky_paywall_process_registration() {
 				'post_data'			=> $_POST
 			);
 
+			// send email notification 
+			leaky_paywall_email_subscription_status( $user_data['id'], 'new', $user_data );
+
 			// send all data to the gateway for processing
 			leaky_paywall_send_to_gateway( $gateway, apply_filters( 'leaky_paywall_subscription_data', $subscription_data ) );
-			
 
 		} else {
 			// process a free subscription
@@ -278,7 +286,7 @@ function leaky_paywall_validate_user_data() {
  */
 function leaky_paywall_validate_username( $username = '' ) {
 	$sanitized = sanitize_user( $username, false );
-	$valid = ( $sanitized == $username );
+	$valid = ( $sanitized == strtolower( $username ) );
 	return (bool) apply_filters( 'leaky_paywall_validate_username', $valid, $username );
 }
 
