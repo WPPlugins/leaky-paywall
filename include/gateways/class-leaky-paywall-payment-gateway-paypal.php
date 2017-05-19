@@ -45,6 +45,173 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 
 	}
 
+	public function fields() 
+	{
+
+		$settings = get_leaky_paywall_settings();
+		
+		if ( $settings['enable_paypal_on_registration'] != 'on' ) {
+			return;
+		}
+
+		$level_id = esc_html( $_GET['level_id'] );
+		$level = get_leaky_paywall_subscription_level( $level_id );
+
+		if ( $level['price'] == 0 ) {
+			return;
+		}
+
+		ob_start(); ?>
+
+		<div class="leaky-paywall-payment-method-container">
+			<input id="payment_method_paypal" class="input-radio" name="payment_method" value="paypal_standard" checked="checked" data-order_button_text="Subscribe with PayPal" type="radio">
+
+			<label for="payment_method_paypal"> Paypal <img src="https://www.paypalobjects.com/webstatic/en_US/i/buttons/PP_logo_h_150x38.png" alt="PayPal Logo"></label>
+		</div>
+		
+		<script>
+			jQuery(document).ready(function($) {
+
+				var method = $('#leaky-paywall-payment-form').find('input[name="payment_method"]:checked').val();
+				var button = $('#leaky-paywall-submit');
+
+				if ( method == 'paypal_standard' ) {
+					$('.leaky-paywall-card-details').slideUp();
+					button.text('Subscribe with Paypal');
+				}
+
+				$('#leaky-paywall-payment-form input[name="payment_method"]').change(function() {
+
+					var method = $('#leaky-paywall-payment-form').find('input[name="payment_method"]:checked').val();
+
+					if ( method == 'paypal_standard' ) {
+						$('.leaky-paywall-card-details').slideUp();
+						button.text('Subscribe with Paypal');
+					} else {
+						$('.leaky-paywall-card-details').slideDown();
+						button.text('Subscribe');
+					}
+
+				});
+
+				$('#leaky-paywall-payment-form').on('submit', function(e) {
+
+					var method = $('#leaky-paywall-payment-form').find('input[name="payment_method"]:checked').val();
+
+					if ( method == 'paypal_standard' ) {
+						// alert('save data and send to paypal');
+						// e.preventDefault();
+					}
+
+				});
+
+
+			});
+
+		</script>
+		<?php 
+		return ob_get_clean();	
+	}
+
+	public function scripts() 
+	{
+		?>
+		<!-- <script src="https://www.paypalobjects.com/api/checkout.js" data-version-4></script> -->
+		<?php 
+	}
+
+	/**
+	 * Process registration
+	 *
+	 * @since 4.0.0
+	 */
+	public function process_signup() {
+
+		// echo '<pre>';
+		// print_r( $_POST );
+		// echo '</pre>';
+
+		// for recurring, cmb = _xclick-subscriptions
+
+		// https://developer.paypal.com/docs/classic/paypal-payments-standard/integration-guide/Appx_websitestandard_htmlvariables/
+
+		$settings = get_leaky_paywall_settings();
+		$paypal_sandbox = 'off' === $settings['test_mode'] ? '' : 'sandbox';
+
+		$paypal_args = http_build_query( $this->get_paypal_args(), '', '&' );
+
+		if ( $paypal_sandbox ) {
+			$url = 'https://www.sandbox.paypal.com/cgi-bin/webscr?test_ipn=1&' . $paypal_args;
+		} else {
+			$url = 'https://www.paypal.com/cgi-bin/webscr?' . $paypal_args;
+		}
+
+		wp_redirect( $url );
+
+		exit;
+
+		// send data to paypal
+
+	}
+
+	// documentation: https://developer.paypal.com/docs/classic/paypal-payments-standard/integration-guide/Appx_websitestandard_htmlvariables/
+	protected function get_paypal_args() {
+
+		$settings = get_leaky_paywall_settings();
+		$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
+		$paypal_sandbox = 'off' === $settings['test_mode'] ? '' : 'sandbox';
+		$paypal_account = 'on' === $settings['test_mode'] ? $settings['paypal_sand_email'] : $settings['paypal_live_email'];
+		$currency = $settings['leaky_paywall_currency'];
+		$current_user = wp_get_current_user();
+
+		$level = get_leaky_paywall_subscription_level( $this->level_id );
+		
+		$args = array(
+			'cmd' => '_xclick',
+			'business'      => $paypal_account,
+			'no_note'       => 1,
+			'currency_code' => $currency,
+			'charset'       => 'utf-8',
+			'rm'            => 2,
+			'upload'        => 1,
+			'return'        => esc_url_raw( add_query_arg( 'leaky-paywall-confirm', 'paypal_standard', get_page_link( $settings['page_for_after_subscribe'] ) ) ),
+			'cancel_return' => esc_url_raw( add_query_arg( 'leaky-paywall-paypal-standard-cancel-return', '1', get_page_link( $settings['page_for_profile'] ) ) ),
+			'page_style'    => 'paypal',
+			'image_url'     => esc_url_raw( $settings['paypal_image_url'] ),
+			'paymentaction' => 'sale',
+			'bn'            => 'LeakyPaywall_AddToCart_WPS_US',
+			'invoice'       => 'LP-' . $this->level_id . '-' . wp_rand(99, 999),
+			'custom'        => $this->email,
+			'notify_url'    => esc_url_raw( add_query_arg( 'listener', 'IPN', get_site_url() . '/' ) ),
+			'first_name'    => $this->first_name,
+			'last_name'     => $this->last_name,
+			'email'         => $this->email,
+			'amount' => $this->amount,
+			'quantity'	=> 1,
+			'item_name'	=> $this->level_name,
+			'item_number'	=> $this->level_id,
+			'custom'	=> $this->email,
+			'no_shipping'	=> 1
+		);
+
+		if ( !empty( $level['recurring'] ) && 'on' === $level['recurring'] ) {
+			unset($args['amount']);
+			$args['src'] = 1;
+			$args['a3'] = $this->amount;
+			$args['p3'] = $level['interval_count'];
+			$args['t3'] = strtoupper( substr( $level['interval'], 0, 1 ) );
+			$args['item_name'] = $this->level_name;
+			$args['cmd'] = '_xclick-subscriptions';
+			$args['bn']	= 'LeakyPaywall_Subscribe_WPS_US';
+		
+		}
+
+		leaky_paywall_log( $args, 'paypal standard args');
+
+		return $args;
+
+	}
+
 	/**
 	 * Process registration and payment confirmation after returning from PayPal
 	 *
@@ -55,6 +222,8 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 		if ( empty( $_GET['leaky-paywall-confirm'] ) && $_GET['leaky-paywall-confirm'] != 'paypal_standard' ) {
 			return false;
 		}
+
+		leaky_paywall_log( $_REQUEST, 'paypal standard confirm data');
 		
 		$settings = get_leaky_paywall_settings();
 		$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
@@ -166,6 +335,8 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 						$user_id = leaky_paywall_new_subscriber( NULL, $user_email, $customer_id, $args );
 					}
 
+					do_action( 'leaky_paywall_paypal_signup', $user_id );
+
 					wp_set_current_user( $user_id );
 					wp_set_auth_cookie( $user_id, true );
 					
@@ -174,6 +345,8 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 					throw new Exception( $response->get_error_message() );
 					
 				}
+
+				do_action( 'leaky_paywall_paypal_confirm_before_redirect', $user_id );
 					
 				// send the newly created user to the appropriate page after logging them in
 	        	if ( !empty( $settings['page_for_after_subscribe'] ) ) {
@@ -211,6 +384,8 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 		if( ! isset( $_GET['listener'] ) || strtoupper( $_GET['listener'] ) != 'IPN' ) {
 			return;
 		}
+
+		leaky_paywall_log( $_POST, 'paypal standard ipn');
 		
 		$site = '';
 		$settings = get_leaky_paywall_settings();
@@ -438,13 +613,17 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 				if ( !empty( $user ) ) {
 					//WordPress user exists
 					$args['subscriber_email'] = $user->user_email;
-					leaky_paywall_update_subscriber( NULL, $args['subscriber_email'], $args['subscr_id'], $args );
+					$user_id = leaky_paywall_update_subscriber( NULL, $args['subscriber_email'], $args['subscr_id'], $args );
 				} else {
 					//Need to create a new user
 					$args['subscriber_email'] = is_email( $_REQUEST['custom'] ) ? $_REQUEST['custom'] : $_REQUEST['payer_email'];
-					leaky_paywall_new_subscriber( NULL, $args['subscriber_email'], $args['subscr_id'], $args );
+					$user_id = leaky_paywall_new_subscriber( NULL, $args['subscriber_email'], $args['subscr_id'], $args );
 
 				}
+
+				leaky_paywall_log( $args, 'after paypal standard ipn');
+
+				do_action( 'leaky_paywall_after_process_paypal_webhooks', $_REQUEST, $args, $user_id );
 				
 			}
 		

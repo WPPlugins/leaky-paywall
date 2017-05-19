@@ -321,16 +321,16 @@ if ( !function_exists( 'do_leaky_paywall_profile' ) ) {
 						);
 						
 						if ( !empty( $_POST['username'] ) ) {
-							$args['user_login'] = $_POST['username'];
+							$args['user_login'] = sanitize_text_field( $_POST['username'] );
 						}
 						
 						if ( !empty( $_POST['displayname'] ) ) {
-							$args['display_name'] = $_POST['displayname'];
+							$args['display_name'] = sanitize_text_field( $_POST['displayname'] );
 						}
 						
 						if ( !empty( $_POST['email'] ) ) {
 							if ( is_email( $_POST['email'] ) ) {
-								$args['user_email'] = $_POST['email'];
+								$args['user_email'] = sanitize_text_field( $_POST['email'] );
 							} else {
 								throw new Exception( __( 'Invalid email address.', 'issuem-leaky-paywall' ) );
 							}
@@ -338,7 +338,7 @@ if ( !function_exists( 'do_leaky_paywall_profile' ) ) {
 						
 						if ( !empty( $_POST['password1'] ) && !empty( $_POST['password2'] ) ) {
 							if ( $_POST['password1'] === $_POST['password2'] ) {
-								wp_set_password( $_POST['password1'], $user->ID );
+								wp_set_password( sanitize_text_field( $_POST['password1'] ), $user->ID );
 							} else {
 								throw new Exception( __( 'Passwords do not match.', 'issuem-leaky-paywall' ) );
 							}
@@ -351,6 +351,9 @@ if ( !function_exists( 'do_leaky_paywall_profile' ) ) {
 						} else {
 							$user = get_userdata( $user_id ); //Refresh the user object				
 							$results .= '<p class="save">' . __( 'Profile Changes Saved.', 'issuem-leaky-paywall' ) . '</p>';
+
+							do_action( 'leaky_paywall_after_profile_changes_saved', $user_id, $args );
+							
 						}		
 						
 					}
@@ -591,7 +594,7 @@ function do_leaky_paywall_register_form() {
 	leaky_paywall_show_error_messages( 'register' );
 		?>
 
-		<h3><?php printf( __( 'Your Subscription', 'leaky-paywall' ) ); ?></h3>
+		<h3 class="leaky-paywall-subscription-details-title"><?php printf( __( 'Your Subscription', 'leaky-paywall' ) ); ?></h3>
 
 		<ul class="leaky-paywall-subscription-details">
 			<li><strong><?php printf( __( 'Subscription Name:', 'leaky-paywall' ) ); ?></strong> <?php echo $level['label']; ?></li>
@@ -626,6 +629,8 @@ function do_leaky_paywall_register_form() {
 			</li>
 		</ul>
 
+		<?php do_action( 'leaky_paywall_before_registration_form', $level ); ?>
+
 		<form action="" method="POST" name="payment-form" id="leaky-paywall-payment-form" class="leaky-paywall-payment-form">
 		  <span class="payment-errors"></span>
 
@@ -633,17 +638,17 @@ function do_leaky_paywall_register_form() {
 
 			  <h3><?php printf( __( 'Your Details', 'leaky-paywall' ) ); ?></h3>
 
-			  <p class="form-row">
+			  <p class="form-row first-name">
 			    <label for="first_name"><?php printf( __( 'First Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="text" size="20" name="first_name" value="<?php echo $first; ?>" />
 			  </p>
 
-			  <p class="form-row">
+			  <p class="form-row last-name">
 			    <label for="last_name"><?php printf( __( 'Last Name', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="text" size="20" name="last_name" value="<?php echo $last; ?>"/>
 			  </p>
 			 
-			  <p class="form-row">
+			  <p class="form-row email-address">
 			    <label for="email_address"><?php printf( __( 'Email Address', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="text" size="20" name="email_address" value="<?php echo $email; ?>" <?php echo !empty( $email ) ? 'disabled="disabled"' : ''; ?>/>
 			  </p>
@@ -654,19 +659,19 @@ function do_leaky_paywall_register_form() {
 
 			  <h3><?php printf( __( 'Account Details', 'leaky-paywall' ) ); ?></h3>
 
-			  <p class="form-row">
+			  <p class="form-row username">
 			    <label for="username"><?php printf( __( 'Username', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="text" size="20" name="username" value="<?php echo $username; ?>" <?php echo !empty( $username ) ? 'disabled="disabled"' : ''; ?>/>
 			  </p>
 			  
 			  <?php if ( !is_user_logged_in() ) { ?>
 
-			  <p class="form-row">
+			  <p class="form-row password">
 			    <label for="password"><?php printf( __( 'Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="password" size="20" name="password"/>
 			  </p>
 
-			  <p class="form-row">
+			  <p class="form-row confirm-password">
 			    <label for="confirm_password"><?php printf( __( 'Confirm Password', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
 			    <input type="password" size="20" name="confirm_password"/>
 			  </p>
@@ -714,9 +719,17 @@ function do_leaky_paywall_register_form() {
 
 		  <input type="hidden" name="leaky_paywall_register_nonce" value="<?php echo wp_create_nonce('leaky-paywall-register-nonce' ); ?>"/>
 
+		  <?php if ( $level_price > 0 ) {
+		  	?>
+		  	<h3><?php printf( __( 'Payment Information', 'leaky-paywall' ) ); ?></h3>
+		  	<?php 
+		  } ?>
+		  
 		  <?php do_action( 'leaky_paywall_before_registration_submit_field', $gateways ); ?>
 
-		  <button id="leaky-paywall-submit" type="submit"><?php printf( __( 'Subscribe', 'leaky-paywall' ) ); ?></button>
+		  <div class="leaky-paywall-checkout-button">
+		  	<button id="leaky-paywall-submit" type="submit"><?php printf( __( 'Subscribe', 'leaky-paywall' ) ); ?></button>
+		  </div>
 		</form>
 
 		<?php 

@@ -34,10 +34,15 @@ function leaky_paywall_process_registration() {
 	$level_id = isset( $_POST['level_id'] ) ? absint( $_POST['level_id'] ) : false;
 
 	// get the selected payment method
+	// leaving this here for backwards compatibility
 	if ( ! isset( $_POST['gateway'] ) ) {
 		$gateway = 'paypal';
 	} else {
 		$gateway = sanitize_text_field( $_POST['gateway'] );
+	}
+
+	if ( isset( $_POST['payment_method'] ) ) {
+		$gateway = sanitize_text_field( $_POST['payment_method'] );
 	}
 	
 	/** 
@@ -92,7 +97,7 @@ function leaky_paywall_process_registration() {
 			$plan_id = '';
 		}
 
-		$meta = array(
+		$meta = apply_filters( 'leaky_paywall_registration_user_meta', array(
 			'level_id' 			=> $level_id,
 			'price' 			=> sanitize_text_field( $_POST['level_price'] ),
 			'description' 		=> sanitize_text_field( $_POST['description'] ),
@@ -100,7 +105,7 @@ function leaky_paywall_process_registration() {
 			'created' 			=> date( 'Y-m-d H:i:s' ),
 			'subscriber_id' 	=> '',
 			'payment_gateway' 	=> $gateway,
-		);
+		), $user_data );
 
 		$level = get_leaky_paywall_subscription_level( $level_id );
 		$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
@@ -126,7 +131,37 @@ function leaky_paywall_process_registration() {
 		
 		do_action( 'leaky_paywall_form_processing', $_POST, $user_data['id'], $meta['price'], $mode, $site, $level_id );
 
-		if ( $meta['price'] > '0' ) {
+		if ( leaky_paywall_is_free_registration( $meta ) ) {
+
+			// process a free subscription
+			
+			$subscription_data = array(
+				'length'			=> sanitize_text_field( $_POST['interval_count'] ),
+				'length_unit'		=> sanitize_text_field( $_POST['interval'] ),
+				'site'				=> $site,
+				'mode'				=> $mode
+			);
+
+			leaky_paywall_set_expiration_date( $user_data['id'], apply_filters( 'leaky_paywall_subscription_data', $subscription_data, $meta ) );
+
+			// send email notification 
+			// @todo add a free version of the email notification, not just new
+			leaky_paywall_email_subscription_status( $user_data['id'], 'new', $user_data );
+
+			do_action( 'leaky_paywall_after_free_user_created', $user_data['id'], $_POST );
+
+			// send the newly created user to the appropriate page after logging them in
+        	if ( !empty( $settings['page_for_after_subscribe'] ) ) {
+                wp_safe_redirect( get_page_link( $settings['page_for_after_subscribe'] ) );
+        	} else if ( !empty( $settings['page_for_profile'] ) ) {
+				wp_safe_redirect( get_page_link( $settings['page_for_profile'] ) );
+			} else if ( !empty( $settings['page_for_subscription'] ) ) {
+				wp_safe_redirect( get_page_link( $settings['page_for_subscription'] ) );
+			}
+			
+			exit;
+
+		} else {
 
 			if ( !empty( $discount ) ) {
 				// record usage of discount code
@@ -156,37 +191,10 @@ function leaky_paywall_process_registration() {
 			leaky_paywall_email_subscription_status( $user_data['id'], 'new', $user_data );
 
 			// send all data to the gateway for processing
-			leaky_paywall_send_to_gateway( $gateway, apply_filters( 'leaky_paywall_subscription_data', $subscription_data ) );
+			leaky_paywall_send_to_gateway( $gateway, apply_filters( 'leaky_paywall_subscription_data', $subscription_data, $meta ) );
 
-		} else {
-			// process a free subscription
-			
-			$subscription_data = array(
-				'length'			=> sanitize_text_field( $_POST['interval_count'] ),
-				'length_unit'		=> sanitize_text_field( $_POST['interval'] ),
-				'site'				=> $site,
-				'mode'				=> $mode
-			);
-
-			leaky_paywall_set_expiration_date( $user_data['id'], $subscription_data );
-
-			// send email notification 
-			// @todo add a free version of the email notification, not just new
-			leaky_paywall_email_subscription_status( $user_data['id'], 'new', $user_data );
-
-			do_action( 'leaky_paywall_after_free_user_created', $user_data['id'], $_POST );
-
-			// send the newly created user to the appropriate page after logging them in
-        	if ( !empty( $settings['page_for_after_subscribe'] ) ) {
-                wp_safe_redirect( get_page_link( $settings['page_for_after_subscribe'] ) );
-        	} else if ( !empty( $settings['page_for_profile'] ) ) {
-				wp_safe_redirect( get_page_link( $settings['page_for_profile'] ) );
-			} else if ( !empty( $settings['page_for_subscription'] ) ) {
-				wp_safe_redirect( get_page_link( $settings['page_for_subscription'] ) );
-			}
-			
-			exit;
 		}
+		
 
 		// @todo: move login and redirect code here so that it doesn't have to be included in each payment gateway
 		
@@ -301,32 +309,34 @@ function leaky_paywall_card_form() {
 
 	<div class="leaky-paywall-card-details">
 
-	  <h3><?php printf( __( 'Payment Information', 'leaky-paywall' ) ); ?></h3>
+	 <fieldset id="leaky-paywall-credit-card-form">
 
-	  <p class="form-row">
-	    <label><?php printf( __( 'Name on Card', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-	    <input type="text" size="20" name="card_name" class="card-name" />
-	  </p>
+		  <p class="form-row">
+		    <label><?php printf( __( 'Name on Card', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+		    <input type="text" size="20" name="card_name" class="card-name" />
+		  </p>
 
-	  <p class="form-row">
-	    <label><?php printf( __( 'Card Number', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-	    <input type="text" size="20" name="card_num" class="card-num" />
-	  </p>
+		  <p class="form-row">
+		    <label><?php printf( __( 'Card Number', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+		    <input type="text" size="20" name="card_num" class="card-num" />
+		  </p>
 
-	  <p class="form-row">
-	    <label><?php printf( __( 'CVC', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-	    <input type="text" size="4" name="cvc" class="cvc" />
-	  </p>
+		  <p class="form-row">
+		    <label><?php printf( __( 'CVC', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+		    <input type="text" size="4" name="cvc" class="cvc" />
+		  </p>
 
-	  <p class="form-row">
-	    <label><?php printf( __( 'Card Zip or Postal Code', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-	    <input type="text" size="20" name="card_zip" class="card-zip" />
-	  </p>
+		  <p class="form-row">
+		    <label><?php printf( __( 'Card Zip or Postal Code', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+		    <input type="text" size="20" name="card_zip" class="card-zip" />
+		  </p>
 
-	  <p class="form-row">
-	    <label><?php printf( __( 'Expiration (MM/YYYY)', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
-	    <input type="text" size="2" name="exp_month" class="exp-month" /> /  <input type="text" size="4" name="exp_year" class="exp-year" />
-	  </p>
+		  <p class="form-row">
+		    <label><?php printf( __( 'Expiration (MM/YYYY)', 'leaky-paywall' ) ); ?> <i class="required">*</i></label>
+		    <input type="text" size="2" name="exp_month" class="exp-month" /> /  <input type="text" size="4" name="exp_year" class="exp-year" />
+		  </p>
+
+	  </fieldset>
 
 	</div>
 		 

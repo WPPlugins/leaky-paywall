@@ -42,6 +42,7 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 
 		if ( ! class_exists( 'Stripe' ) ) {
 			require_once LEAKY_PAYWALL_PATH . 'include/stripe/lib/Stripe.php';
+			
 		}
 
 	}
@@ -382,6 +383,12 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 			  jQuery(document).ready(function($) {
 
 			  	$('#leaky-paywall-payment-form').on('submit', function(e) {
+
+			  		var method = $('#leaky-paywall-payment-form').find( 'input[name="payment_method"]:checked' ).val();
+
+			  		if ( method != 'stripe' ) {
+			  			return;
+			  		}
  
 			  		if ( ! leaky_paywall_stripe_processing ) {
 
@@ -410,6 +417,14 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 
 
 			</script>
+
+			<div class="leaky-paywall-payment-method-container">
+
+				<input id="payment_method_stripe" class="input-radio" name="payment_method" value="stripe" checked="checked" data-order_button_text="" type="radio">
+
+				<label for="payment_method_stripe"> Credit Card <img width="150" src="<?php echo LEAKY_PAYWALL_URL; ?>images/credit_card_logos_5.gif"></label>
+
+			</div>
 
 		<?php 
 		leaky_paywall_card_form();

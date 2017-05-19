@@ -43,6 +43,8 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 			add_action( 'wp_ajax_leaky_paywall_process_notice_link', array( $this, 'ajax_process_notice_link' ) );
 				
 			add_action( 'wp', array( $this, 'process_requests' ) );
+
+			add_action( 'init', array( $this, 'run' ) );
 			
 			if ( 'on' === $settings['restrict_pdf_downloads'] )
 				add_filter( 'issuem_pdf_attachment_url', array( $this, 'issuem_pdf_attachment_url' ), 10, 2 );
@@ -57,6 +59,13 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				
 			}
 			
+		}
+
+		public function run() 
+		{
+
+			$restrictions = new Leaky_Paywall_Restrictions();
+			$restrictions->run();
 		}
 		
 		function issuem_pdf_attachment_url( $attachment_url, $attachment_id ) {
@@ -454,9 +463,21 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 		 * @since 1.0.0
 		 */
 		function frontend_scripts() {
+
+			$settings = $this->get_settings();
 			
 			wp_enqueue_style( 'issuem-leaky-paywall', LEAKY_PAYWALL_URL . '/css/issuem-leaky-paywall.css', '', LEAKY_PAYWALL_VERSION );
 
+			if ( 'on' === $settings['enable_js_cookie_restrictions'] ) {
+				wp_enqueue_script( 'js_cookie_js', LEAKY_PAYWALL_URL . 'js/js-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
+				wp_enqueue_script( 'leaky_paywall_cookie_js', LEAKY_PAYWALL_URL . 'js/leaky-paywall-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
+
+				wp_localize_script( 'leaky_paywall_cookie_js', 'leaky_paywall_cookie_ajax',
+		            array( 
+		            	'ajaxurl' => admin_url( 'admin-ajax.php', 'relative' )
+		             ) 
+		        );
+			}
 			
 		}
 		
@@ -528,16 +549,19 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				'live_publishable_key'			=> '',
 				'test_secret_key'				=> '',
 				'test_publishable_key'			=> '',
+				'enable_paypal_on_registration' => 'off',
 				'paypal_live_email'				=> '',
 				'paypal_live_api_username'		=> '',
 				'paypal_live_api_password'		=> '',
 				'paypal_live_api_secret'		=> '',
+				'paypal_image_url'				=> '',
 				'paypal_sand_email'				=> '',
 				'paypal_sand_api_username'		=> '',
 				'paypal_sand_api_password'		=> '',
 				'paypal_sand_api_secret'		=> '',
 				'leaky_paywall_currency'		=> 'USD',
 				'restrict_pdf_downloads' 		=> 'off',
+				'enable_js_cookie_restrictions' => 'off',
 				'restrictions' 	=> array(
 					'post_types' => array(
 						'post_type' 	=> ACTIVE_ISSUEM ? 'article' : 'post',
@@ -728,6 +752,11 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 						$settings['restrictions'] = array();
 					}
 
+					if ( !empty( $_POST['enable_js_cookie_restrictions'] ) )
+						$settings['enable_js_cookie_restrictions'] = $_POST['enable_js_cookie_restrictions'];
+					else
+						$settings['enable_js_cookie_restrictions'] = 'off';
+
 					if ( !empty( $_REQUEST['levels'] ) ) {
 						$settings['levels'] = $_REQUEST['levels'];
 					} 
@@ -757,7 +786,14 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 						
 					if ( !empty( $_REQUEST['test_publishable_key'] ) )
 						$settings['test_publishable_key'] = apply_filters( 'zeen101_demo_stripe_test_publishable_key', trim( $_REQUEST['test_publishable_key'] ) );
-						
+					
+					
+
+					if ( !empty( $_REQUEST['enable_paypal_on_registration'] ) )
+						$settings['enable_paypal_on_registration'] = $_REQUEST['enable_paypal_on_registration'];
+					else
+						$settings['enable_paypal_on_registration'] = apply_filters( 'zeen101_demo_enable_paypal_on_registration', 'off' );
+
 					if ( !empty( $_REQUEST['paypal_live_email'] ) )
 						$settings['paypal_live_email'] = apply_filters( 'zeen101_demo_paypal_live_email', trim( $_REQUEST['paypal_live_email'] ) );
 						
@@ -769,6 +805,9 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 						
 					if ( !empty( $_REQUEST['paypal_live_api_secret'] ) )
 						$settings['paypal_live_api_secret'] = apply_filters( 'zeen101_demo_paypal_live_api_secret', trim( $_REQUEST['paypal_live_api_secret'] ) );
+
+					if ( !empty( $_REQUEST['paypal_image_url'] ) )
+						$settings['paypal_image_url'] = trim( $_REQUEST['paypal_image_url'] );
 						
 					if ( !empty( $_REQUEST['paypal_sand_email'] ) )
 						$settings['paypal_sand_email'] = apply_filters( 'zeen101_demo_paypal_sand_email', trim( $_REQUEST['paypal_sand_email'] ) );
@@ -1099,7 +1138,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                        
 	                        <table id="leaky_paywall_stripe_options" class="form-table">
 	                        
-		                        <tr><th><?php _e( 'Stripe Settings', 'issuem-leaky-paywall' ); ?></th><td></td></tr>
+		                        <tr><th colspan="2"><h3><?php _e( 'Stripe Settings', 'issuem-leaky-paywall' ); ?></h3></th></tr>
 	                            
 	                        	<tr>
 	                                <th><?php _e( 'Live Secret Key', 'issuem-leaky-paywall' ); ?></th>
@@ -1141,8 +1180,15 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 		                                            
 		                        <table id="leaky_paywall_paypal_options" class="gateway-options form-table">
 		                        
-			                        <tr><th><?php _e( 'PayPal Standard Settings', 'issuem-leaky-paywall' ); ?></th><td></td></tr>
-		                        
+			                        <tr><th colspan="2"><h3><?php _e( 'PayPal Standard Settings', 'issuem-leaky-paywall' ); ?></h3></th></tr>
+		                        	
+		                        	<tr>
+		                                <th><?php _e( 'Enable Paypal on the Registration Form', 'issuem-leaky-paywall' ); ?></th>
+		                                <td>
+		                                	<input type="checkbox" id="enable_paypal_on_registration" name="enable_paypal_on_registration" <?php checked( 'on', $settings['enable_paypal_on_registration'] ); ?> /> If not checked, the paypal button will be displayed on the subscribe cards instead.
+		                                </td>
+		                            </tr>
+
 		                        	<tr>
 		                                <th><?php _e( 'Merchant ID', 'issuem-leaky-paywall' ); ?></th>
 		                                <td>
@@ -1170,6 +1216,14 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 		                                <th><?php _e( 'API Signature', 'issuem-leaky-paywall' ); ?></th>
 		                                <td>
 		                                	<input type="text" id="paypal_live_api_secret" class="regular-text" name="paypal_live_api_secret" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_live_api_secret'] ) ); ?>" />
+		                                </td>
+		                            </tr>
+
+		                            <tr>
+		                                <th><?php _e( 'Image URL', 'issuem-leaky-paywall' ); ?></th>
+		                                <td>
+		                                	<input type="text" id="paypal_image_url" class="regular-text" name="paypal_image_url" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_image_url'] ) ); ?>" />
+		                                	<p class="description"><?php _e( 'Enter the URL to a 150x50px image displayed as your logo in the upper left corner of the Paypal checkout pages.', 'issuem-leaky-paywall' ); ?></p>
 		                                </td>
 		                            </tr>
 		                            
@@ -1342,6 +1396,11 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				                    	</p>
 			                        </td>
 		                        </tr>
+
+		                        <tr class="restriction-options">
+	                                <th><?php _e( 'Enable Alternative Restriction Handling', 'issuem-leaky-paywall' ); ?></th>
+	                                <td><input type="checkbox" id="enable_js_cookie_restrictions" name="enable_js_cookie_restrictions" <?php checked( 'on', $settings['enable_js_cookie_restrictions'] ); ?> /> Only check this if your host uses heavy caching and the paywall notice isn't displaying. (Not Recommended)</td>
+	                            </tr>
 	                            
 	                        </table>
 	

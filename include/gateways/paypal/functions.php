@@ -20,7 +20,7 @@ function leaky_paywall_paypal_subscription_cards( $payment_options, $level, $lev
 
 	$settings = get_leaky_paywall_settings();
 
-	if ( in_array( 'paypal_standard', array_keys( $enabled_gateways ) ) ) {
+	if ( in_array( 'paypal_standard', array_keys( $enabled_gateways ) ) && $settings['enable_paypal_on_registration'] != 'on' ) {
 		$output = leaky_paywall_paypal_button( $level, $level_id );
 	}
 
@@ -85,6 +85,7 @@ function leaky_paywall_paypal_button( $level, $level_id ) {
 						data-no_note="1" 
 						data-no_shipping="1" 
 						data-shipping="0" 
+						data-image_url="' . esc_js( $settings['paypal_image_url'] ) . '"
 						data-custom="' . esc_js( $user_email ) . '"
 					></script>';
 	
