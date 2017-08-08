@@ -136,6 +136,43 @@ class Leaky_Paywall_Subscriber_List_Table extends WP_List_Table {
 
 		submit_button( __( 'Apply' ), 'primary', false, false );
 		echo '</div>';
+
+	}
+
+	public function extra_tablenav( $which ) {
+
+		if ( $which != 'top' ) {
+			return;
+		}
+
+		$levels = leaky_paywall_get_levels();
+		$lev = isset( $_GET['filter-level'] ) ? esc_attr( $_GET['filter-level'] ) : 'all';	
+		$stat = isset( $_GET['filter-status'] ) ? esc_attr( $_GET['filter-status'] ) : 'all';	
+		?>
+		
+		<div class="alignleft actions">
+			<label for="filter-by-level" class="screen-reader-text">Filter by level</label>
+			<select name="filter-level" id="filter-by-level">
+				<option value="all" <?php selected( $lev, 'all' ); ?>>All Levels</option>
+				<?php 
+					foreach( $levels as $key => $level ) {
+						echo '<option ' . selected( $key, $lev, false ) . ' value="' . $key . '">' . $level['label'] . '</option>';
+					}
+				?>
+			</select>
+
+			<label for="filter-by-status" class="screen-reader-text">Filter by status</label>
+			<select name="filter-status" id="filter-by-status">
+				<option value="all" <?php selected( $stat, 'all' ); ?>>All Statuses</option>
+				<option value="active" <?php selected( $stat, 'active' ); ?>>Active</option>
+				<option value="deactivated" <?php selected( $stat, 'deactivated' ); ?>>Deactivated</option>
+				<option value="canceled" <?php selected( $stat, 'canceled' ); ?>>Canceled</option>
+			</select>
+
+			<input name="filter_action" id="subscriber-query-submit" class="button" value="Filter" type="submit">
+		</div>
+		
+		<?php 
 	}
 
 	function display_rows() {
@@ -192,15 +229,23 @@ class Leaky_Paywall_Subscriber_List_Table extends WP_List_Table {
 						case 'wp_user_login':
 							echo "<td $attributes>"; ?>
 								<strong><?php echo $user->user_login; ?></strong>
+
+								<?php 
+								// if the user switching plugin is activated, add switch to link to LP subscriber table for easier testing
+								if ( class_exists( 'user_switching' ) ) {
+									if ( $link = user_switching::maybe_switch_url( $user ) ) {
+										echo '<br><a href="' . esc_url( $link ) . '">' . esc_html__( 'Switch&nbsp;To', 'issuem-leaky-paywall' ) . '</a>';
+									}
+								}
+								
+								?>
 							</td>
 						<?php
 						break;
 						case 'email':
-							$avatar	= get_avatar( $user->user_email, 32 );
 							$edit_link = esc_url( add_query_arg( 'edit', urlencode( $user->user_email ) ) );
-	
 							echo "<td $attributes>"; ?>
-								<?php echo $avatar; ?><strong><a href="<?php echo $edit_link; ?>" class="edit"><?php echo $user->user_email; ?></a></strong>
+								<strong><a href="<?php echo $edit_link; ?>" class="edit"><?php echo $user->user_email; ?></a></strong>
 							</td>
 						<?php
 						break;

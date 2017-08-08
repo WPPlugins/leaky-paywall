@@ -11,7 +11,7 @@ Plugin Name: Leaky Paywall
 Plugin URI: https://zeen101.com/
 Description: The first and most flexible metered paywall for WordPress. Sell subscriptions without sacrificing search and social visibility.
 Author: zeen101 Development Team
-Version: 4.8.0
+Version: 4.9.0
 Author URI: https://zeen101.com/
 Tags: paywall, subscriptions, metered, membership, pay wall, content monetization, metered access, metered pay wall, paid content
 Text Domain: issuem-leaky-paywall
@@ -23,7 +23,7 @@ if ( !defined( 'ZEEN101_STORE_URL' ) )
 	
 define( 'LEAKY_PAYWALL_NAME', 		'Leaky Paywall for WordPress' );
 define( 'LEAKY_PAYWALL_SLUG', 		'leaky-paywall' );
-define( 'LEAKY_PAYWALL_VERSION',	'4.8.0' );
+define( 'LEAKY_PAYWALL_VERSION',	'4.9.0' );
 define( 'LEAKY_PAYWALL_DB_VERSION',	'1.0.4' );
 define( 'LEAKY_PAYWALL_URL',		plugin_dir_url( __FILE__ ) );
 define( 'LEAKY_PAYWALL_PATH', 		plugin_dir_path( __FILE__ ) );
@@ -82,6 +82,7 @@ function leaky_paywall_plugins_loaded() {
 
 		// helper classes
 		include( LEAKY_PAYWALL_PATH . 'include/class-restrictions.php' );
+		include( LEAKY_PAYWALL_PATH . 'include/class-lp-export.php' );
 
 		// gateways
 		include( LEAKY_PAYWALL_PATH . 'include/gateways/gateway-functions.php' );
@@ -92,6 +93,10 @@ function leaky_paywall_plugins_loaded() {
 		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway-stripe-checkout.php' );
 		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateway-paypal.php' );
 		include( LEAKY_PAYWALL_PATH . 'include/gateways/class-leaky-paywall-payment-gateways.php' );
+
+		if ( ! class_exists( 'Stripe' ) ) {
+			require_once LEAKY_PAYWALL_PATH . 'include/stripe/init.php';
+		}
 
 		//Internationalization
 		load_plugin_textdomain( 'issuem-leaky-paywall', false, LEAKY_PAYWALL_REL_DIR . '/i18n/' );

@@ -400,9 +400,6 @@ if ( !function_exists( 'leaky_paywall_has_user_paid' ) ) {
 			} else {
 
 				// check with Stripe to make sure the user has an active subscription
-				if ( ! class_exists( 'Stripe' ) ) {
-					require_once LEAKY_PAYWALL_PATH . 'include/stripe/lib/Stripe.php';
-				}
 				
 				if ( $mode == 'test' ) {
 					$secret_key = isset( $settings['test_secret_key'] ) ? trim( $settings['test_secret_key'] ) : '';
@@ -410,7 +407,7 @@ if ( !function_exists( 'leaky_paywall_has_user_paid' ) ) {
 					$secret_key = isset( $settings['live_secret_key'] ) ? trim( $settings['live_secret_key'] ) : '';
 				}
 				
-				Stripe::setApiKey( $secret_key );
+				\Stripe\Stripe::setApiKey( $secret_key );
 				
 				try {
 					if ( empty( $subscriber_id ) ) {
@@ -448,7 +445,7 @@ if ( !function_exists( 'leaky_paywall_has_user_paid' ) ) {
 								break;
 						}
 					} else {
-						$cu = Stripe_Customer::retrieve( $subscriber_id );
+						$cu = \Stripe\Customer::retrieve( $subscriber_id );
 						
 						if ( !empty( $cu ) ) {
 							if ( !empty( $cu->deleted ) && true === $cu->deleted ) {
@@ -467,7 +464,7 @@ if ( !function_exists( 'leaky_paywall_has_user_paid' ) ) {
 							}
 						}
 						
-						$ch = Stripe_Charge::all( array( 'count' => 1, 'customer' => $subscriber_id ) );
+						$ch = \Stripe\Charge::all( array( 'count' => 1, 'customer' => $subscriber_id ) );
 										
 						if ( empty( $expires ) || '0000-00-00 00:00:00' === $expires ) {
 							return 'unlimited';
@@ -720,6 +717,43 @@ if ( !function_exists( 'leaky_paywall_update_subscriber' ) ) {
 	
 }
 
+
+/**
+ * Get all valid and active Leaky Paywall levels
+ *
+ * @since 4.9.0
+ *
+ * @return array List of active levels
+ */
+function leaky_paywall_get_levels() {
+
+	$settings = get_leaky_paywall_settings();
+	$blog_id = get_current_blog_id();
+
+	$level_list = array();
+
+	foreach( $settings['levels'] as $key => $level ) {
+		
+		if ( !empty( $level['deleted'] ) ) {
+			continue;
+		}
+
+		if ( is_multisite_premium() && !empty( $level['site'] ) && 'all' != $level['site'] && $blog_id != $level['site'] ) {
+			continue;
+		}
+
+		if ( !is_numeric( $key ) ) {
+			continue;
+		}
+
+		$level_list[$key] = $level;
+
+	}
+
+	return $level_list;
+}
+
+
 if ( !function_exists( 'leaky_paywall_translate_payment_gateway_slug_to_name' ) ) {
 	
 	function leaky_paywall_translate_payment_gateway_slug_to_name( $slug ) {
@@ -811,7 +845,7 @@ if ( !function_exists( 'leaky_paywall_cancellation_confirmation' ) ) {
 						
 						$secret_key = ( 'test' === $mode ) ? $settings['test_secret_key'] : $settings['live_secret_key'];
 													
-						$cu = Stripe_Customer::retrieve( $subscriber_id );
+						$cu = \Stripe\Customer::retrieve( $subscriber_id );
 							
 						if ( !empty( $cu ) )
 							if ( true === $cu->deleted )
@@ -1188,7 +1222,39 @@ if ( !function_exists( 'leaky_paywall_subscriber_query' ) ){
 			
 			if ( !empty( $_GET['user-type'] ) && 'lpsubs' !== $_GET['user-type'] )
 				unset( $args['meta_query'] );
-			
+
+			if ( isset( $_GET['filter-level'] ) && 'lpsubs' == $_GET['user-type'] ) {
+
+				$level = esc_attr( $_GET['filter-level'] );
+
+				if ( 'all' != $level ) {
+
+					$args['meta_query'][] = array(
+						'key'     => '_issuem_leaky_paywall_' . $mode . '_level_id' . $site,
+						'value'   => $level,
+						'compare' => 'LIKE',
+					);
+
+				}
+				
+			}
+
+			if ( isset( $_GET['filter-status'] ) && 'lpsubs' == $_GET['user-type'] ) {
+
+				$status = esc_attr( $_GET['filter-status'] );
+
+				if ( 'all' != $status ) {
+
+					$args['meta_query'][] = array(
+						'key'     => '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site,
+						'value'   => $status,
+						'compare' => 'LIKE',
+					);
+
+				}
+				
+			}
+
 			$users = get_users( $args );
 			return $users;
 
