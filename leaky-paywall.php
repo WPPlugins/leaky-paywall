@@ -11,10 +11,11 @@ Plugin Name: Leaky Paywall
 Plugin URI: https://zeen101.com/
 Description: The first and most flexible metered paywall for WordPress. Sell subscriptions without sacrificing search and social visibility.
 Author: zeen101 Development Team
-Version: 4.9.0
+Version: 4.9.1
 Author URI: https://zeen101.com/
 Tags: paywall, subscriptions, metered, membership, pay wall, content monetization, metered access, metered pay wall, paid content
-Text Domain: issuem-leaky-paywall
+Text Domain: leaky-paywall
+Domain Path: /i18n
 */
 
 //Define global variables...
@@ -23,7 +24,7 @@ if ( !defined( 'ZEEN101_STORE_URL' ) )
 	
 define( 'LEAKY_PAYWALL_NAME', 		'Leaky Paywall for WordPress' );
 define( 'LEAKY_PAYWALL_SLUG', 		'leaky-paywall' );
-define( 'LEAKY_PAYWALL_VERSION',	'4.9.0' );
+define( 'LEAKY_PAYWALL_VERSION',	'4.9.1' );
 define( 'LEAKY_PAYWALL_DB_VERSION',	'1.0.4' );
 define( 'LEAKY_PAYWALL_URL',		plugin_dir_url( __FILE__ ) );
 define( 'LEAKY_PAYWALL_PATH', 		plugin_dir_path( __FILE__ ) );
@@ -99,7 +100,7 @@ function leaky_paywall_plugins_loaded() {
 		}
 
 		//Internationalization
-		load_plugin_textdomain( 'issuem-leaky-paywall', false, LEAKY_PAYWALL_REL_DIR . '/i18n/' );
+		load_plugin_textdomain( 'leaky-paywall', false, LEAKY_PAYWALL_REL_DIR . '/i18n/' );
 			
 	}
 

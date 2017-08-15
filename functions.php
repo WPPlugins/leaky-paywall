@@ -361,6 +361,12 @@ if ( !function_exists( 'leaky_paywall_has_user_paid' ) ) {
 
 			if ( $payment_gateway !== 'stripe' ) {
 
+				if ( 'paypal_standard' === $payment_gateway || 'paypal-standard' === $payment_gateway ) {
+					if ( !empty( $plan ) && 'active' == $payment_status ) {
+						return 'subscription';
+					}
+				}
+
 				switch( $payment_status ) {
 				
 					case 'Active':
@@ -1915,7 +1921,7 @@ if ( !function_exists( 'leaky_paywall_add_lost_password_link' ) ) {
 	function leaky_paywall_add_lost_password_link() {
 
 		$settings = get_leaky_paywall_settings();
-		return '<a href="' . wp_lostpassword_url() . '">' . __( 'Lost Password?', 'issuem-leaky-paywall' ) . '</a>';
+		return '<a href="' . wp_lostpassword_url() . '">' . __( 'Lost Password?', 'leaky-paywall' ) . '</a>';
 
 	}
 
