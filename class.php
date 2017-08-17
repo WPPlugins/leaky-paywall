@@ -231,7 +231,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 							$expiration = time() + ( $settings['cookie_expiration'] * $multiplier );
 														
 							if ( !empty( $_COOKIE['issuem_lp' . $site] ) ) {
-								$available_content = maybe_unserialize( stripslashes( $_COOKIE['issuem_lp' . $site] ) );
+								$available_content = json_decode( stripslashes( $_COOKIE['issuem_lp' . $site] ), true );
 							}
 							
 							if ( empty( $available_content[$restricted_post_type] ) )
@@ -271,10 +271,10 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 							
 							}
 
-							$serialized_available_content = maybe_serialize( $available_content );
+							$json_available_content = json_encode( $available_content );
 
-							$cookie = setcookie( 'issuem_lp' . $site, $serialized_available_content, $expiration, '/' );
-							$_COOKIE['issuem_lp' . $site] = $serialized_available_content;	
+							$cookie = setcookie( 'issuem_lp' . $site, $json_available_content, $expiration, '/' );
+							$_COOKIE['issuem_lp' . $site] = $json_available_content;	
 						
 						}
 						
@@ -466,8 +466,10 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 
 			$settings = $this->get_settings();
 			
-			wp_enqueue_style( 'issuem-leaky-paywall', LEAKY_PAYWALL_URL . '/css/issuem-leaky-paywall.css', '', LEAKY_PAYWALL_VERSION );
-
+			if ( $settings['css_style'] == 'default' ) {
+				wp_enqueue_style( 'issuem-leaky-paywall', LEAKY_PAYWALL_URL . '/css/issuem-leaky-paywall.css', '', LEAKY_PAYWALL_VERSION );
+			}
+			
 			if ( 'on' === $settings['enable_js_cookie_restrictions'] ) {
 				wp_enqueue_script( 'js_cookie_js', LEAKY_PAYWALL_URL . 'js/js-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
 				wp_enqueue_script( 'leaky_paywall_cookie_js', LEAKY_PAYWALL_URL . 'js/leaky-paywall-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
@@ -654,7 +656,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				$tab = '';
 			}
 
-			$settings_tabs = apply_filters('leaky_paywall_settings_tabs', array( 'general', 'subscriptions', 'payments', 'emails', 'licenses' ) );
+			$settings_tabs = apply_filters('leaky_paywall_settings_tabs', array( 'general', 'subscriptions', 'payments', 'emails', 'licenses', 'help' ) );
 
 			$current_tab = apply_filters( 'leaky_paywall_current_tab', $tab, $settings_tabs );
 
@@ -874,6 +876,8 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
                     			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=licenses');?>" class="nav-tab<?php if($current_tab == 'licenses') { ?> nav-tab-active<?php } ?>"><?php _e('Licenses', 'issuem-leaky-paywall');?></a>
 
                     			<?php do_action( 'leaky_paywall_settings_tabs_links', $current_tab ); ?>
+
+                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=help');?>" class="nav-tab<?php if($current_tab == 'help') { ?> nav-tab-active<?php } ?>"><?php _e('Help', 'issuem-leaky-paywall');?></a>
                     			
                     		</h2>
                     	<?php } // endif ?>
@@ -1481,7 +1485,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 
 	                    <?php endif; ?>
 
-	                     <?php if ( $current_tab == 'licenses' ) : ?>
+	                    <?php if ( $current_tab == 'licenses' ) : ?>
 
 	                     	<?php do_action('leaky_paywall_before_licenses_settings'); ?>
 
@@ -1490,6 +1494,20 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 							<?php wp_nonce_field( 'verify', 'leaky_paywall_license_wpnonce' ); ?>
 							
 	                    	<?php do_action('leaky_paywall_after_licenses_settings'); ?>
+
+	                    <?php endif; ?>
+
+	                    <?php if ( $current_tab == 'help' ) : ?>
+
+	                     	<?php do_action('leaky_paywall_before_help_settings'); ?>
+
+	                     	<h2>Getting Started</h2>
+
+	                    	<p><a target="_blank" href="https://zeen101.com/documentation/leaky-paywall-getting-started/">Setting Up Leaky Paywall</a></p>
+							
+							<?php wp_nonce_field( 'verify', 'leaky_paywall_help_wpnonce' ); ?>
+							
+	                    	<?php do_action('leaky_paywall_after_help_settings'); ?>
 
 	                    <?php endif; ?>
 
