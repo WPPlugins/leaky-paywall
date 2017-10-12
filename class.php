@@ -542,8 +542,13 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				'site_name'						=> get_option( 'blogname' ), /* Site Specific */
 				'from_name'						=> get_option( 'blogname' ), /* Site Specific */
 				'from_email'					=> get_option( 'admin_email' ), /* Site Specific */
+				'new_subscriber_email'			=> 'off',
 				'new_email_subject'				=> '',
 				'new_email_body'				=> $default_email_body,
+				'renewal_reminder_email'		=> 'on',
+				'renewal_reminder_email_subject'=> '',
+				'renewal_reminder_email_body'	=> '',
+				'renewal_reminder_days_before'   => '7',
 				'new_subscriber_admin_email'	=> 'off',
 				'payment_gateway'				=> array( 'stripe_checkout' ),
 				'test_mode'						=> 'off',
@@ -710,11 +715,33 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 					if ( !empty( $_REQUEST['from_email'] ) )
 						$settings['from_email'] = trim( $_REQUEST['from_email'] );
 
+					if ( !empty( $_POST['new_subscriber_email'] ) )
+						$settings['new_subscriber_email'] = $_POST['new_subscriber_email'];
+					else
+						$settings['new_subscriber_email'] = 'off';
+
 					if ( !empty( $_REQUEST['new_email_subject'] ) )
 						$settings['new_email_subject'] = trim( $_REQUEST['new_email_subject'] );
 
 					if ( !empty( $_REQUEST['new_email_body'] ) )
 						$settings['new_email_body'] = wp_kses_post( $_REQUEST['new_email_body'] );
+
+					if ( !empty( $_REQUEST['renewal_reminder_email'] ) )
+						$settings['renewal_reminder_email'] = $_REQUEST['renewal_reminder_email'];
+					else
+						$settings['renewal_reminder_email'] = 'off';
+
+					if ( !empty( $_POST['renewal_reminder_email_subject'] ) ) {
+						$settings['renewal_reminder_email_subject'] = wp_kses_post( $_POST['renewal_reminder_email_subject'] );
+					}
+
+					if ( !empty( $_POST['renewal_reminder_email_body'] ) ) {
+						$settings['renewal_reminder_email_body'] = wp_kses_post( $_POST['renewal_reminder_email_body'] );
+					}
+
+					if ( !empty( $_POST['renewal_reminder_days_before'] ) ) {
+						$settings['renewal_reminder_days_before'] = sanitize_text_field( $_POST['renewal_reminder_days_before'] );
+					}
 
 					if ( !empty( $_REQUEST['new_subscriber_admin_email'] ) )
 						$settings['new_subscriber_admin_email'] = $_REQUEST['new_subscriber_admin_email'];
@@ -1023,66 +1050,128 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                    
 	                        <div class="handlediv" title="Click to toggle"><br /></div>
 	                        
-	                        <h3 class="hndle"><span><?php _e( 'Email Settings', 'issuem-leaky-paywall' ); ?></span></h3>
+	                        <h3 class="hndle"><span><?php _e( 'Email Settings', 'leaky-paywall' ); ?></span></h3>
 	                        
 	                        <div class="inside">
 	                        
 	                        <table id="leaky_paywall_administrator_options" class="form-table">
 	                        
 	                        	<tr>
-	                                <th><?php _e( 'Site Name', 'issuem-leaky-paywall' ); ?></th>
+	                                <th><?php _e( 'Site Name', 'leaky-paywall' ); ?></th>
 	                                <td><input type="text" id="site_name" class="regular-text" name="site_name" value="<?php echo htmlspecialchars( stripcslashes( $settings['site_name'] ) ); ?>" /></td>
 	                            </tr>
 	                        
 	                        	<tr>
-	                                <th><?php _e( 'From Name', 'issuem-leaky-paywall' ); ?></th>
+	                                <th><?php _e( 'From Name', 'leaky-paywall' ); ?></th>
 	                                <td><input type="text" id="from_name" class="regular-text" name="from_name" value="<?php echo htmlspecialchars( stripcslashes( $settings['from_name'] ) ); ?>" /></td>
 	                            </tr>
 	                            
 	                        	<tr>
-	                                <th><?php _e( 'From Email', 'issuem-leaky-paywall' ); ?></th>
+	                                <th><?php _e( 'From Email', 'leaky-paywall' ); ?></th>
 	                                <td><input type="text" id="from_email" class="regular-text" name="from_email" value="<?php echo htmlspecialchars( stripcslashes( $settings['from_email'] ) ); ?>" /></td>
 	                            </tr>
 
-	                            <tr><td colspan="2"><h3><?php _e( 'New Subscriber Email', 'issuem-leaky-paywall' ); ?></h3></td></tr>
 
 	                            <tr>
-	                                <th><?php _e( 'Subject', 'issuem-leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="new_email_subject" class="regular-text" name="new_email_subject" value="<?php echo htmlspecialchars( stripcslashes( $settings['new_email_subject'] ) ); ?>" />
-	                                	<p class="description"><?php _e( 'The subject line for the email sent to new subscribers.', 'issuem-leaky-paywall' ); ?></p>
-	                                </td>
+	                            	<th><?php _e( "Disable New User Notifications", 'leaky-paywall' ); ?></th>
+	                                <td><input type="checkbox" id="new_subscriber_admin_email" name="new_subscriber_admin_email" <?php checked( 'on', $settings['new_subscriber_admin_email'] ); ?> /> <?php _e( 'Disable the email sent to an admin when a new subscriber is added to Leaky Paywall', 'leaky-paywall' ); ?></td>
 	                            </tr>
 
-	                            <tr>
-	                                <th><?php _e( 'Body', 'issuem-leaky-paywall' ); ?></th>
-	                                <td><textarea id="new_email_body" class="large-text" name="new_email_body" rows="10" cols="20"><?php echo htmlspecialchars( stripcslashes( $settings['new_email_body'] ) ); ?></textarea>
-	                                <p class="description"><?php _e( 'The email message that is sent to new subscribers.', 'issuem-leaky-paywall' ); ?></p>
-	                                <p class="description"><?php _e( 'Available template tags:', 'issuem-leaky-paywall' ); ?> <br>
-	                                %blogname%, %sitename%, %username%, %password%, %firstname%, %lastname%, %displayname%</p>
-	                                </td>
-	                            </tr>
-
-	                            <table id="leaky_paywall_test_option" class="form-table">
-
-		                            <tr>
-		                            	<th><?php _e( "Disable New User Notifications", 'issuem-leaky-paywall' ); ?></th>
-		                                <td><input type="checkbox" id="new_subscriber_admin_email" name="new_subscriber_admin_email" <?php checked( 'on', $settings['new_subscriber_admin_email'] ); ?> /> Disable the email sent to an admin when a new subscriber is added to Leaky Paywall.</td>
-		                            </tr>
-		                            
-			                    </table>
-
-	                            <?php wp_nonce_field( 'issuem_leaky_email_options', 'issuem_leaky_email_options_nonce' ); ?>
-	                            
 	                        </table>
 	                        
 	                        </div>
 	                        
 	                    </div>
 
+	                    <div id="modules" class="postbox">
+	                    
+	                        <div class="handlediv" title="Click to toggle"><br /></div>
+	                        
+	                        <h3 class="hndle"><span><?php _e( 'New Subscriber Email', 'leaky-paywall' ); ?></span></h3>
+	                        
+	                        <div class="inside">
+
+	                        	<table id="leaky_paywall_new_subscriber_email_options" class="form-table">
+	                        		
+                        			 <tr>
+                        		    	<th><?php _e( "Disable New Subscriber Email", 'leaky-paywall' ); ?></th>
+                        		        <td><input type="checkbox" id="new_subscriber_email" name="new_subscriber_email" <?php checked( 'on', $settings['new_subscriber_email'] ); ?> /> Disable the new subscriber email sent to a subscriber</td>
+                        		    </tr>
+
+		                        	<tr>
+		                        	    <th><?php _e( 'Subject', 'leaky-paywall' ); ?></th>
+		                        	    <td><input type="text" id="new_email_subject" class="regular-text" name="new_email_subject" value="<?php echo htmlspecialchars( stripcslashes( $settings['new_email_subject'] ) ); ?>" />
+		                        	    	<p class="description"><?php _e( 'The subject line for the email sent to new subscribers.', 'leaky-paywall' ); ?></p>
+		                        	    </td>
+		                        	</tr>
+
+		                        	<tr>
+		                        	    <th><?php _e( 'Body', 'leaky-paywall' ); ?></th>
+		                        	    <td><textarea id="new_email_body" class="large-text" name="new_email_body" rows="10" cols="20"><?php echo htmlspecialchars( stripcslashes( $settings['new_email_body'] ) ); ?></textarea>
+		                        	    <p class="description"><?php _e( 'The email message that is sent to new subscribers.', 'leaky-paywall' ); ?></p>
+		                        	    <p class="description"><?php _e( 'Available template tags:', 'leaky-paywall' ); ?> <br>
+		                        	    %blogname%, %sitename%, %username%, %password%, %firstname%, %lastname%, %displayname%</p>
+		                        	    </td>
+		                        	</tr>
+
+	                        	</table>
+
+	                        </div>
+
+	                    </div>
+
+
+	                     <div id="modules" class="postbox">
+	                    
+	                        <div class="handlediv" title="Click to toggle"><br /></div>
+	                        
+	                        <h3 class="hndle"><span><?php _e( 'Renewal Reminder Email', 'leaky-paywall' ); ?></span></h3>
+	                        
+	                        <div class="inside">
+
+	                        	<table id="leaky_paywall_renewal_reminder_email_options" class="form-table">
+	                        	
+		                        	 <tr>
+		                            	<th><?php _e( "Disable Renewal Reminder Email", 'leaky-paywall' ); ?></th>
+		                                <td><input type="checkbox" id="renewal_reminder_email" name="renewal_reminder_email" <?php checked( 'on', $settings['renewal_reminder_email'] ); ?> /> Disable the renewal reminder email sent to a subscriber</td>
+		                            </tr>
+
+		                            <tr>
+		                                <th><?php _e( 'Subject', 'leaky-paywall' ); ?></th>
+		                                <td><input type="text" id="renewal_reminder_email_subject" class="regular-text" name="renewal_reminder_email_subject" value="<?php echo htmlspecialchars( stripcslashes( $settings['renewal_reminder_email_subject'] ) ); ?>" />
+		                                	
+		                                </td>
+		                            </tr>
+
+		                            <tr>
+		                                <th><?php _e( 'Body', 'leaky-paywall' ); ?></th>
+		                                <td><textarea id="renewal_reminder_email_body" class="large-text" name="renewal_reminder_email_body" rows="10" cols="20"><?php echo htmlspecialchars( stripcslashes( $settings['renewal_reminder_email_body'] ) ); ?></textarea>
+		                                <p class="description"><?php _e( 'The email message that is sent to remind subscribers to renew their subscription.', 'leaky-paywall' ); ?></p>
+		                                <p class="description"><?php _e( 'Available template tags:', 'leaky-paywall' ); ?> <br>
+		                                %blogname%, %sitename%, %username%, %password%, %firstname%, %lastname%, %displayname%</p>
+		                                </td>
+		                            </tr>
+
+		                            <tr>
+				                        <th><?php _e( 'When to Send Reminder', 'leaky-paywall' ); ?></th>
+				                        <td>
+				                        <input type="number" value="<?php echo $settings['renewal_reminder_days_before']; ?>" name="renewal_reminder_days_before" />
+				                        <p class="description"><?php _e( 'Days in advance of a subscriber\'s expiration date to remind them to renew.', 'leaky-paywall' ); ?></p>
+				                        </td>
+				                    </tr>
+
+	                        	</table>
+
+	                        </div>
+
+	                    </div>
+
+	                    <?php wp_nonce_field( 'issuem_leaky_email_options', 'issuem_leaky_email_options_nonce' ); ?>
+
 	                    <?php do_action('leaky_paywall_after_email_settings'); ?>
 
 	                    <p class="submit">
-                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'issuem-leaky-paywall' ) ?>" />
+                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'leaky-paywall' ) ?>" />
                         </p>
 
 	                    <?php endif; ?>
@@ -1095,7 +1184,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                    
 	                        <div class="handlediv" title="Click to toggle"><br /></div>
 	                        
-	                        <h3 class="hndle"><span><?php _e( 'Payment Gateway Settings', 'issuem-leaky-paywall' ); ?></span></h3>
+	                        <h3 class="hndle"><span><?php _e( 'Payment Gateway Settings', 'leaky-paywall' ); ?></span></h3>
 	                        
 	                        <div class="inside">
 		                        
@@ -1504,6 +1593,10 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                     	<h2>Getting Started</h2>
 
 	                    	<p><a target="_blank" href="https://zeen101.com/documentation/leaky-paywall-getting-started/">Setting Up Leaky Paywall</a></p>
+
+	                    	<h2>Support Documentation Articles</h2>
+
+	                    	<p><a target="_blank" href="https://zeen101.com/documentation-category/leaky-paywall/">View All</a></p>
 							
 							<?php wp_nonce_field( 'verify', 'leaky_paywall_help_wpnonce' ); ?>
 							
@@ -1522,7 +1615,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 
             </div>
              <div class="leaky-paywall-sidebar" style="float: right; width: 28%; margin-top: 110px;">
-				<a target="_blank" href="https://anvil.pub/"><img width="300" src="http://howto.pub/wp-content/uploads/2016/08/anvil-sidebar-ad.jpg" alt="Anvil"></a>
+				<a target="_blank" href="https://zeen101.com/"><img width="300" src="http://howto.pub/wp-content/uploads/2016/08/anvil-sidebar-ad.jpg" alt="Anvil"></a>
              </div>
 			</div>
 			<?php
