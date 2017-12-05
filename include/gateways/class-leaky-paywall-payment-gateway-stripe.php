@@ -130,7 +130,7 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 			if ( 'on' === $this->recurring && empty( $this->plan_id ) ) {
 
 				$plan_args = array(
-					'stripe_price'	=> number_format( $level['price'], 2, '', '' ),
+					'stripe_price'	=> number_format( $this->level_price, 2, '', '' ),
 					'currency'	=> leaky_paywall_get_currency(),
 					'secret_key'	=> $this->secret_key
 				);
@@ -210,7 +210,8 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 			'interval_count' 	=> $this->length,
 			'site' 				=> !empty( $level['site'] ) ? $level['site'] : '',
 			'plan' 				=> $this->plan_id,
-			'recurring'			=> $this->recurring
+			'recurring'			=> $this->recurring,
+			'currency'			=> $this->currency
 		);
 
 		do_action( 'leaky_paywall_stripe_signup', $gateway_data );
@@ -243,6 +244,8 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 		if ( isset( $stripe_event->type ) ) {
 		    
 		    $stripe_object = $stripe_event->data->object;
+
+		    leaky_paywall_log( $stripe_object, 'stripe webhook');
 		
 		    if ( !empty( $stripe_object->customer ) ) {
 		        $user = get_leaky_paywall_subscriber_by_subscriber_id( $stripe_object->customer, $mode );
@@ -303,6 +306,7 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 		                
 		            case 'customer.subscription.created' :
 		            	$expires = date_i18n( 'Y-m-d 23:59:59', $stripe_object->current_period_end );
+		            	update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, $expires );
 		                update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, 'active' );
 		                break;
 		                
@@ -318,7 +322,7 @@ class Leaky_Paywall_Payment_Gateway_Stripe extends Leaky_Paywall_Payment_Gateway
 		        // create an action for each event fired by stripe
 		        $action = str_replace( '.', '_', $stripe_event->type );
 		        do_action( 'leaky_paywall_stripe_' . $action, $user, $stripe_object );
-		        
+		
 		    }
 		        
 		}

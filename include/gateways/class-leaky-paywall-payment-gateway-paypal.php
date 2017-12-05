@@ -343,7 +343,7 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 					$gateway_data['plan'] = $level['interval_count'] . ' ' . strtoupper( substr( $level['interval'], 0, 1 ) );
 				}
 
-				do_action( 'leaky_paywall_paypal_signup', $customer_id );
+				do_action( 'leaky_paywall_paypal_signup', $gateway_data );
 				do_action( 'leaky_paywall_paypal_confirm_before_redirect', $customer_id );
 
 				leaky_paywall_subscriber_registration( $gateway_data );
@@ -408,6 +408,12 @@ class Leaky_Paywall_Payment_Gateway_PayPal extends Leaky_Paywall_Payment_Gateway
 				);
 
 				$level = get_leaky_paywall_subscription_level( $args['level_id'] );
+
+				// if the level isn't found in Leaky Paywall, we don't want to do edit anything on the user
+				if ( !$level ) {
+					return;
+				}
+				
 				$args['interval'] = $level['interval'];
 				$args['interval_count'] = $level['interval_count'];
 				
