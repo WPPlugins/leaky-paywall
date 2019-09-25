@@ -991,14 +991,19 @@ class Leaky_Paywall_Restrictions {
 		$settings = get_leaky_paywall_settings();
 		$restrictions = $this->get_subscriber_restrictions();
 
+		// allow admins to view all content
+		if ( current_user_can( apply_filters( 'leaky_paywall_current_user_can_view_all_content', 'manage_options' ) ) ) {
+			echo json_encode( 'do not show paywall' );
+			exit();
+		}
 
 		if ( $this->is_unblockable_content() ) {
-			echo 'do not show paywall';
+			echo json_encode( 'do not show paywall' );
 			exit();
 		}
 
 		if ( $this->visibility_allows_access( $post_obj ) ) {
-			echo 'do not show paywall';
+			echo json_encode( 'do not show paywall' );
 			exit();
 		}
 
@@ -1038,7 +1043,7 @@ class Leaky_Paywall_Restrictions {
 		$is_restricted = apply_filters( 'leaky_paywall_filter_is_restricted', $is_restricted, $restrictions, $post );
 
 		if ( !$is_restricted ) {
-			echo 'do not show paywall';
+			echo json_encode( 'do not show paywall' );
 		}
 
 		// content that can be accessed because the user has viewed it already
@@ -1058,7 +1063,6 @@ class Leaky_Paywall_Restrictions {
 			$available_content = $this->update_available_content_default( $restrictions, $available_content, $post_type_id, $restricted_post_type, $post_id );
 		
 			if ( $this->is_restricted_default( $restrictions, $available_content, $post_type_id, $restricted_post_type, $post_id ) ) {
-
 				echo json_encode( $this->the_content_paywall_message() );
 			}
 
