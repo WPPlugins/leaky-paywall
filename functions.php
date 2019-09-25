@@ -953,7 +953,7 @@ if ( !function_exists( 'leaky_paywall_cancellation_confirmation' ) ) {
 
 				$form .= apply_filters( 'leaky_paywall_cancel_subscription_description', $cancel_description );
 
-				$form .= '<a href="' . esc_url( add_query_arg( array( 'cancel' => 'confirm' ) ) ) . '">' . __( 'Yes, cancel my subscription!', 'issuem-leaky-paywall' ) . '</a> | <a href="' . get_home_url() . '">' . __( 'No, get me outta here!', 'issuem-leak-paywall' ) . '</a>';
+				$form .= '<a href="' . esc_url( add_query_arg( array( 'cancel' => 'confirm' ) ) ) . '">' . __( 'Yes, cancel my subscription!', 'issuem-leaky-paywall' ) . '</a> | <a href="' . get_page_link( $settings['page_for_profile'] ) . '">' . __( 'No, get me outta here!', 'issuem-leak-paywall' ) . '</a>';
 				
 			} else if ( !empty( $_REQUEST['cancel'] ) && 'confirm' === $_REQUEST['cancel'] ) {
 				
@@ -1022,7 +1022,7 @@ if ( !function_exists( 'leaky_paywall_cancellation_confirmation' ) ) {
 			
 		}
 		
-		return $form;
+		return apply_filters( 'leaky_paywall_cancellation_confirmation', $form );
 		
 	}
 	
@@ -1966,16 +1966,19 @@ if ( !function_exists( 'leaky_paywall_subscription_options' ) ) {
 					
 					
 					$subscription_action = '';
+					$subscription_action .= '<div class="leaky_paywall_subscription_payment_options">';
+
 					//Don't show payment options if the users is currently subscribed to this level
-					if ( !in_array( $level_id, $current_level_ids ) ) {
-						$subscription_action .= '<div class="leaky_paywall_subscription_payment_options">';
-						$subscription_action .= apply_filters( 'leaky_paywall_subscription_options_payment_options', $payment_options, $level, $level_id );
-						$subscription_action .= '</div>';
-					} else {
+					if ( in_array( $level_id, $current_level_ids ) ) {
+						
 						$subscription_action .= '<div class="leaky_paywall_subscription_current_level"><span>';
-						$subscription_action .= __( 'Current Subscription', 'issuem-leaky-paywall' );
+						$subscription_action .= __( 'Your Current Subscription', 'issuem-leaky-paywall' );
 						$subscription_action .= '</span></div>';
-					}
+
+					} 
+
+					$subscription_action .= apply_filters( 'leaky_paywall_subscription_options_payment_options', $payment_options, $level, $level_id );
+					$subscription_action .= '</div>';
 
 					$results .= apply_filters( 'leaky_paywall_subscription_options_subscription_action', $subscription_action, $level_id, $current_level_ids, $payment_options );
 					
@@ -2899,4 +2902,53 @@ function is_leaky_paywall_recurring() {
 
 	return $recurring;
 	
+}
+
+
+add_action( 'init', 'leaky_paywall_maybe_delete_user' );
+
+function leaky_paywall_maybe_delete_user() {
+
+	if ( !isset( $_POST['leaky-paywall-delete-account-nonce'] ) ) {
+		return;
+	}
+				
+	if ( !wp_verify_nonce( $_POST['leaky-paywall-delete-account-nonce'], 'leaky-paywall-delete-account' ) ) {
+		return;
+	}
+
+	$settings = get_leaky_paywall_settings();
+
+	require_once(ABSPATH.'wp-admin/includes/user.php' );
+
+	$user = wp_get_current_user();
+
+	if ( in_array('subscriber', $user->roles ) ) {
+
+		wp_delete_user( $user->ID );
+
+		$admin_message = '';
+        $headers = array();
+
+        $admin_emails = array();
+        $admin_emails = get_option( 'admin_email' );
+
+        $site_name  = stripslashes_deep( html_entity_decode( get_bloginfo( 'name' ), ENT_COMPAT, 'UTF-8' ) );
+        $from_name  = isset( $settings['from_name'] ) ? $settings['from_name'] : $site_name;
+        $from_email = isset( $settings['from_email'] ) ? $settings['from_email'] : get_option( 'admin_email' );
+
+        $headers[]  = "From: " . stripslashes_deep( html_entity_decode( $from_name, ENT_COMPAT, 'UTF-8' ) ) . " <$from_email>";
+        $headers[] = "Reply-To: " . $from_email;
+        $headers[] = "Content-Type: text/html; charset=UTF-8";
+
+		$admin_message = '<p>The user ' . $user->user_email . ' has deleted their account.</p>';
+
+		wp_mail( $admin_emails, sprintf( __( 'User Account Deleted on %s', 'leaky-paywall' ), $site_name ), $admin_message, $headers );
+
+		wp_die('<p>Your account has been deleted. Your access and information has been removed.</p><p><a href="' . home_url() . '">Continue</a></p>', 'Account Deleted' );
+		
+	}
+
+	wp_die('<p>Your user role cannot be deleted from the My Account page. Please contact a site administrator.</p><p><a href="' . home_url() . '">Continue</a></p>', 'Account Deleted' );
+
 }
