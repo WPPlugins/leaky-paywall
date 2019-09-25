@@ -425,13 +425,13 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 				if ( $current_tab == 'emails' ) {
 
 					if ( !empty( $_REQUEST['site_name'] ) )
-						$settings['site_name'] = trim( $_REQUEST['site_name'] );
+						$settings['site_name'] = sanitize_text_field( $_REQUEST['site_name'] );
 
 					if ( !empty( $_REQUEST['from_name'] ) )
-						$settings['from_name'] = trim( $_REQUEST['from_name'] );
+						$settings['from_name'] = sanitize_text_field( $_REQUEST['from_name'] );
 						
 					if ( !empty( $_REQUEST['from_email'] ) )
-						$settings['from_email'] = trim( $_REQUEST['from_email'] );
+						$settings['from_email'] = sanitize_text_field( $_REQUEST['from_email'] );
 
 					if ( !empty( $_POST['new_subscriber_email'] ) )
 						$settings['new_subscriber_email'] = $_POST['new_subscriber_email'];
@@ -439,7 +439,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 						$settings['new_subscriber_email'] = 'off';
 
 					if ( !empty( $_REQUEST['new_email_subject'] ) )
-						$settings['new_email_subject'] = trim( $_REQUEST['new_email_subject'] );
+						$settings['new_email_subject'] = sanitize_text_field( $_REQUEST['new_email_subject'] );
 
 					if ( !empty( $_REQUEST['new_email_body'] ) )
 						$settings['new_email_body'] = wp_kses_post( $_REQUEST['new_email_body'] );
@@ -450,7 +450,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 						$settings['renewal_reminder_email'] = 'off';
 
 					if ( !empty( $_POST['renewal_reminder_email_subject'] ) ) {
-						$settings['renewal_reminder_email_subject'] = wp_kses_post( $_POST['renewal_reminder_email_subject'] );
+						$settings['renewal_reminder_email_subject'] = sanitize_text_field( $_POST['renewal_reminder_email_subject'] );
 					}
 
 					if ( !empty( $_POST['renewal_reminder_email_body'] ) ) {
@@ -1312,8 +1312,8 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                            </tr>
 
 		                        <tr class="restriction-options">
-	                                <th><?php _e( 'Enable Alternative Restriction Handling', 'issuem-leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="enable_js_cookie_restrictions" name="enable_js_cookie_restrictions" <?php checked( 'on', $settings['enable_js_cookie_restrictions'] ); ?> /> Only check this if your host uses heavy caching and the paywall notice isn't displaying. (Not Recommended)</td>
+	                                <th><?php _e( 'Alternative Restriction Handling', 'leaky-paywall' ); ?></th>
+	                                <td><input type="checkbox" id="enable_js_cookie_restrictions" name="enable_js_cookie_restrictions" <?php checked( 'on', $settings['enable_js_cookie_restrictions'] ); ?> /> Only enable this if your using a caching plugin or your host uses heavy caching and the paywall notice isn't displaying on your site.</td>
 	                            </tr>
 	                            
 	                        </table>
@@ -1326,7 +1326,7 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 	                    
 	                        <div class="handlediv" title="Click to toggle"><br /></div>
 	                        
-	                        <h3 class="hndle"><span><?php _e( 'Subscription Levels', 'issuem-leaky-paywall' ); ?></span></h3>
+	                        <h3 class="hndle"><span><?php _e( 'Subscription Levels', 'leaky-paywall' ); ?></span></h3>
 	                        
 	                        <div id="leaky_paywall_subscription_level_options" class="inside">
 	                        
@@ -1335,12 +1335,9 @@ if ( ! class_exists( 'Leaky_Paywall' ) ) {
 								<tr><td id="issuem-leaky-paywall-subscription-level-rows" colspan="2">
 	                        	<?php 
 
-	                        	// echo '<pre>';
-	                        	// print_r( $settings );
-	                        	// echo '</pre>';
 
 	                        	$last_key = -1;
-	                        	if ( !empty( $settings['levels'] ) ) {             		
+	                        	if ( !empty( $settings['levels'] ) ) {  	
 
 	                        		$deleted = array();
 

@@ -54,6 +54,10 @@ function leaky_paywall_stripe_checkout_button( $level, $level_id ) {
 	$publishable_key = 'on' === $settings['test_mode'] ? $settings['test_publishable_key'] : $settings['live_publishable_key'];
 	$secret_key = ( 'on' === $settings['test_mode'] ) ? $settings['test_secret_key'] : $settings['live_secret_key'];
 
+	if ( !$secret_key ) {
+		return '<p>Please enter Stripe API keys in <a href="' . admin_url() . 'admin.php?page=issuem-leaky-paywall&tab=payments">your Leaky Paywall settings</a>.</p>';
+	}
+	
 	if ( !empty( $level['recurring'] ) && 'on' === $level['recurring'] ) {
 		
 		try {
@@ -71,7 +75,7 @@ function leaky_paywall_stripe_checkout_button( $level, $level_id ) {
 						  <script src="https://checkout.stripe.com/v2/checkout.js" class="stripe-button"
 								  data-key="' . esc_js( $publishable_key ) . '"
 								  data-locale="auto"
-								  data-label="' . apply_filters('leaky_paywall_stripe_button_label', 'Subscribe' ) . '" 
+								  data-label="' . apply_filters('leaky_paywall_stripe_button_label', __( 'Subscribe' ) ) . '" 
 								  data-plan="' . esc_js( $stripe_plan->id ) . '" 
 								  data-currency="' . esc_js( $currency ) . '" 
 								  data-description="' . esc_js( $level['label'] ) . '">
@@ -92,7 +96,7 @@ function leaky_paywall_stripe_checkout_button( $level, $level_id ) {
 					  <script src="https://checkout.stripe.com/v2/checkout.js" class="stripe-button"
 							  data-key="' . esc_js( $publishable_key ) . '"
 							  data-locale="auto"
-							  data-label="' . apply_filters('leaky_paywall_stripe_button_label', 'Subscribe' ) . '" 
+							  data-label="' . apply_filters('leaky_paywall_stripe_button_label', __( 'Subscribe' ) ) . '" 
 							  data-amount="' . esc_js( $stripe_price ) . '" 
 							  data-currency="' . esc_js( $currency ) . '" 
 							  data-description="' . esc_js( $level['label'] ) . '">
@@ -169,9 +173,9 @@ function leaky_paywall_create_stripe_plan( $level, $level_id , $plan_args ) {
         'amount'            => esc_js( $plan_args['stripe_price'] ),
         'interval'          => esc_js( $level['interval'] ),
         'interval_count'    => esc_js( $level['interval_count'] ),
-        'name'              => esc_js( $level['label'] ) . ' ' . $time,
+        'name'              => esc_js( leaky_paywall_normalize_chars( $level['label'] ) ) . ' ' . $time,
         'currency'          => esc_js( $plan_args['currency'] ),
-        'id'                => sanitize_title_with_dashes( $level['label'] ) . '-' . $time,
+        'id'                => sanitize_title_with_dashes( leaky_paywall_normalize_chars( $level['label'] ) ) . '-' . $time,
     );
 
     try {
