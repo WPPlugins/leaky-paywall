@@ -677,6 +677,10 @@ class Leaky_Paywall_Restrictions {
 		add_filter( 'the_content', array( $this, 'the_content_paywall' ), 999 );
 		//Add the_content filter back for futhre the_content calls
 
+		if ( isset( $settings['custom_excerpt_length'] ) && strlen( $settings['custom_excerpt_length'] ) > 0 ) {
+			$content = substr( get_the_content( get_the_ID() ), 0, intval( $settings['custom_excerpt_length'] ) );
+		}
+
 		$message = $this->the_content_paywall_message();
 		$new_content = $content . $message;
 
@@ -858,9 +862,9 @@ class Leaky_Paywall_Restrictions {
 
 			} else {
 
-				$output  = '<h3>' . __( 'Invalid or Expired Login Link', 'issuem-leaky-paywall' ) . '</h3>';
-				$output .= '<p>' . sprintf( __( 'Sorry, this login link is invalid or has expired. <a href="%s">Try again?</a>', 'issuem-leaky-paywall' ), get_page_link( $settings['page_for_login'] ) ) . '</p>';
-				$output .= '<a href="' . get_home_url() . '">' . sprintf( __( 'back to %s', 'issuem-leak-paywall' ), $settings['site_name'] ) . '</a>';
+				$output  = '<h3>' . __( 'Invalid or Expired Login Link', 'leaky-paywall' ) . '</h3>';
+				$output .= '<p>' . sprintf( __( 'Sorry, this login link is invalid or has expired. <a href="%s">Try again?</a>', 'leaky-paywall' ), get_page_link( $settings['page_for_login'] ) ) . '</p>';
+				$output .= '<a href="' . get_home_url() . '">' . sprintf( __( 'back to %s', 'leak-paywall' ), $settings['site_name'] ) . '</a>';
 
 				wp_die( apply_filters( 'leaky_paywall_invalid_login_link', $output ) );
 
