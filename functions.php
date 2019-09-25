@@ -679,7 +679,7 @@ if ( !function_exists( 'leaky_paywall_new_subscriber' ) ) {
 			//the user doesn't already exist
 
 			// if they submitted a custom login name, use that
-			if ( $meta_args['login'] ) {
+			if ( isset( $meta_args['login'] ) ) {
 				$login = $meta_args['login'];
 			}
 
@@ -695,7 +695,7 @@ if ( !function_exists( 'leaky_paywall_new_subscriber' ) ) {
 				$login = $user->user_login . '_' . substr( uniqid(), 5 );
 			} 
 
-			if ( $meta_args['password'] ) {
+			if ( isset( $meta_args['password'] ) ) {
 				$password = $meta_args['password'];
 			} else {
 				$password = wp_generate_password();
@@ -705,9 +705,9 @@ if ( !function_exists( 'leaky_paywall_new_subscriber' ) ) {
 			    'user_login' 		=> $login,
 				'user_email' 		=> $email,
 				'user_pass' 		=> $password,
-				'first_name'		=> $meta_args['first_name'],
-				'last_name'			=> $meta_args['last_name'],
-				'display_name'		=> $meta_args['first_name'] . ' ' . $meta_args['last_name'],
+				'first_name'		=> isset( $meta_args['first_name'] ) ? $meta_args['first_name'] : '',
+				'last_name'			=> isset( $meta_args['last_name'] ) ? $meta_args['last_name'] : '',
+				'display_name'		=> isset( $meta_args['first_name'] ) ? $meta_args['first_name'] . ' ' . $meta_args['last_name'] : '',
 				'user_registered'	=> date_i18n( 'Y-m-d H:i:s' ),
 			);
 
@@ -1270,9 +1270,27 @@ if ( !function_exists( 'leaky_paywall_subscriber_current_level_ids' ) ) {
 				$level_id = apply_filters( 'get_leaky_paywall_users_level_id', $level_id, $user, $mode, $site );
 				$level_id = apply_filters( 'get_leaky_paywall_subscription_level_level_id', $level_id );
 				$status = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, true );
+				
 				if ( 'active' === $status && is_numeric( $level_id ) ) {
 					$level_ids[] = $level_id;
 				}
+
+				if ( 'trial' === $status && is_numeric( $level_id ) ) {
+					$level_ids[] = $level_id;
+				}
+
+				// if status is cancelled but they aren't expired yet
+				if ( 'canceled' === $status && is_numeric( $level_id ) ) {
+		
+					$expires = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, true );
+					$expired_timestamp = strtotime( $expires );
+
+					if ( $expired_timestamp > current_time( 'timestamp' ) ) {
+						$level_ids[] = $level_id;
+					}
+					
+				}
+				
 			}
 		}
 
