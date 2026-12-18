@@ -33,13 +33,14 @@
 }
 
 .leaky_paywall_subscription_options {
-	display: inline-table;
-	border-spacing: .75em;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
 }
 
 .leaky_paywall_subscription_option {
-	display: table-cell;
-	width: 10em;
+	margin-bottom: 1em;
+	width: 32%;
 	padding: 1em;
     border: .25em solid #e3e3e3;
     -webkit-border-radius: .25em;
@@ -50,7 +51,26 @@
 	font-size: 1em;
     line-height: 1.625;
     text-align: center;
+    box-sizing: border-box;
 }
+
+.leaky_paywall_subscription_option .leaky-paywall-subscription-current-level {
+	color: #007711;
+    font-size: 14px;
+	text-transform: uppercase;
+}
+
+@media (max-width: 990px) {
+	.leaky_paywall_subscription_option {
+		width: 48%;
+	}
+}
+
+@media (max-width: 600px) {
+	.leaky_paywall_subscription_option {
+		width: 95%;
+	}
+ }
 
 .leaky_paywall_subscription_option.current-level {
     border: 2px solid #007711;
@@ -152,6 +172,7 @@
 
 .leaky_paywall_message.error p {
 	margin-bottom: 5px;
+	margin-top: 0;
 	font-size: .875em;
 	color: #721c24;
 }
@@ -172,12 +193,83 @@
 	display: block;
 }
 
-.leaky-paywall-payment-method-container {
+/* Order Summary (Stripe Tax) */
+#lp-order-summary {
+	border: 1px solid #e0e0e0;
+	border-radius: 6px;
+	padding: 16px 20px;
 	margin-bottom: 20px;
+	background: #fafafa;
 }
 
-.leaky-paywall-payment-method-container img {
-	margin-left: 20px;
+.lp-order-line {
+	display: flex;
+	justify-content: space-between;
+	padding: 6px 0;
+	font-size: 14px;
+	color: #32325d;
+}
+
+.lp-order-line.lp-order-total {
+	border-top: 1px solid #e0e0e0;
+	margin-top: 6px;
+	padding-top: 10px;
+	font-weight: 600;
+	font-size: 16px;
+}
+
+.lp-order-pending {
+	opacity: 0.5;
+	font-style: italic;
+}
+
+/* Payment method selector: one selectable tile per method. */
+.leaky-paywall-payment-method-container {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-bottom: 10px;
+	padding: 14px 16px;
+	border: 1px solid var(--lp-payment-method-border, #d9dce1);
+	border-radius: var(--lp-payment-method-radius, 6px);
+	background: var(--lp-payment-method-background, transparent);
+	transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.leaky-paywall-payment-method-container:has(input:checked) {
+	border-color: var(--lp-payment-method-accent, currentColor);
+	box-shadow: 0 0 0 1px var(--lp-payment-method-accent, currentColor);
+}
+
+.leaky-paywall-payment-method-container input[type="radio"] {
+	margin: 0;
+	accent-color: var(--lp-payment-method-accent, currentColor);
+}
+
+.leaky-paywall-payment-method-container label {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 12px;
+	margin: 0;
+	cursor: pointer;
+}
+
+.leaky-paywall-payment-method-container .leaky-paywall-payment-method-icon {
+	flex-shrink: 0;
+	width: auto;
+	height: 20px;
+	margin-left: auto;
+}
+
+.leaky-paywall-payment-method-container .leaky-paywall-payment-method-logo {
+	width: auto;
+	height: 20px;
+}
+
+/* A single payment method has nothing to choose. The radio stays in the form. */
+.leaky-paywall-single-payment-method .leaky-paywall-payment-method-container {
+	display: none;
 }
 
 .leaky-paywall-test-mode-wrapper {
@@ -200,4 +292,479 @@
 
 #leaky-paywall-credit-card-form .exp-year, #leaky-paywall-update-credit-card .exp-year {
 	width: 125px;
+}
+
+.leaky-paywall-subscriber-info {
+	margin-bottom: 20px;
+}
+
+#leaky-paywall-profile .issuem-leaky-paywall-field-input {
+	min-width: 300px;
+}
+
+#leaky-paywall-login-form {
+	border: 1px solid #ddd;
+	padding: 20px;
+	max-width: 300px;
+	box-shadow: 0 1px 3px rgba(0,0,0,.13);
+}
+
+#leaky-paywall-login-form #loginform label {
+	display: block;
+}
+
+#leaky-paywall-login-form #loginform .input {
+	width: 98%;
+}
+
+#leaky-paywall-account-wrapper {
+	display: flex;
+	flex-direction: row;
+	justify-content: space-between;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper {
+	width: 30%;
+	background: #000;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper ul {
+	margin: 0;
+	padding: 0;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper ul li {
+	list-style-type: none;
+	margin: 0;
+	padding: 0;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper a {
+	color: #fff;
+	padding: 10px 10px 10px 20px;
+	margin: 0;
+	text-decoration: none;
+	display: block;
+	background: #000;
+	color: #929496;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper a.active {
+	color: #fff;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-navigation-wrapper a:hover {
+	 background: #666;
+	 color: #fff;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-details-wrapper {
+	width: 70%;
+	border: 1px solid #ddd;
+	padding: 20px;
+}
+
+#leaky-paywall-account-wrapper .leaky-paywall-account-page-title {
+	margin-top: 0;
+}
+
+.leaky-paywall-account-table {
+	width: 100%;
+	border-collapse: collapse;
+	border-spacing: 0;
+	margin-bottom: 20px;
+}
+
+.leaky-paywall-account-table tr {
+	border-bottom: 1px solid #d9dadc;
+}
+
+.leaky-paywall-account-table td {
+	width: 50%;
+}
+
+.leaky-paywall-account-table td.profile-table-label {
+	color: #9E9E9E;
+}
+
+.leaky-paywall-account-table td.profile-table-value {
+	color: #000;
+}
+
+#leaky-paywall-account-edit-profile-form input {
+	width: 300px;
+}
+
+.leaky-paywall-input-error {
+	color: red;
+	font-size: 12px;
+}
+
+#leaky-paywall-registration-next {
+	min-width: 200px;
+}
+
+#leaky-paywall-payment-form #checkout {
+	min-width: 200px;
+	display: inline-block;
+    text-align: center;
+    word-break: break-word;
+    background-color: #016B83;
+    color: #fff;
+    border: 1px solid #204AA7;
+	border-radius: 3px;
+    padding: 1rem 2rem;
+    margin-top: 1rem;
+    text-decoration: none;
+    font-size: medium;
+    cursor: pointer;
+	text-transform: uppercase;
+	font-weight: normal;
+}
+
+#leaky-paywall-submit, #leaky-paywall-registration-next {
+	min-width: 200px;
+	display: inline-block;
+    text-align: center;
+    word-break: break-word;
+    background-color: #016B83;
+    color: #fff;
+    border: 1px solid #204AA7;
+	border-radius: 3px;
+    padding: 1rem 2rem;
+    margin-top: 1rem;
+    text-decoration: none;
+    font-size: medium;
+    cursor: pointer;
+	text-transform: uppercase;
+}
+
+#leaky-paywall-submit:hover, #leaky-paywall-registration-next:hover {
+	text-decoration: underline;
+}
+
+#leaky-paywall-submit:disabled, #leaky-paywall-registration-next:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+	pointer-events: none;
+}
+
+#card-element {
+	margin-bottom: 20px;
+	background: #E7E9EB;
+}
+
+#card-errors {
+	color: red;
+	font-size: 14px;
+	margin-bottom: 20px;
+}
+
+.leaky-paywall-form-steps {
+	display: flex;
+	flex-direction: row;
+	justify-content: space-around;
+	margin: 40px auto 20px;
+	border-bottom: 3px solid #ddd;
+	padding: 10px;
+}
+
+.leaky-paywall-form-steps .leaky-paywall-form-step {
+	width: 50%;
+	text-align: center;
+	padding: 3px;
+	text-transform: uppercase;
+	font-size: 14px;
+}
+
+.leaky-paywall-form-steps .leaky-paywall-form-step.active {
+
+	font-weight: bold;
+
+}
+
+.leaky-paywall-form-steps .leaky-paywall-form-step .step-number {
+	display: inline-block;
+	background: #ddd;
+	padding: 0 5px;
+	width: 30px;
+	color: #000;
+	text-align: center;
+	line-height: 30px;
+	vertical-align: middle;
+	border-radius: 3px;
+}
+
+.leaky-paywall-form-steps .leaky-paywall-form-step .step-title {
+	display: block;
+}
+
+.leaky-paywall-form-steps .leaky-paywall-form-step.active .step-number {
+	color: #fff;
+	background: #016B83;
+}
+
+.leaky-paywall-user-fields input {
+	width: 100%;
+	border: 1px solid var(--wp--preset--color--black);
+    border-radius: 0;
+    font-size: var(--wp--preset--font-size--small);
+    padding: 0.9rem 1.1rem;
+}
+
+.leaky-paywall-account-fields h3 {
+	margin-top: 20px;
+}
+
+.leaky-paywall-account-fields input {
+	width: 100%;
+	border: 1px solid var(--wp--preset--color--black);
+    border-radius: 0;
+    font-size: var(--wp--preset--font-size--small);
+    padding: 0.9rem 1.1rem;
+}
+
+.leaky-paywall-custom-reg-fields input, .leaky-paywall-custom-reg-fields textarea, .leaky-paywall-custom-reg-fields select {
+	width: 100%;
+	border: 1px solid var(--wp--preset--color--black);
+    border-radius: 0;
+    font-size: var(--wp--preset--font-size--small);
+    padding: 0.9rem 1.1rem;
+}
+
+.leaky-paywall-custom-reg-fields .checkboxes input {
+	width: auto;
+}
+
+.leaky-paywall-custom-reg-fields .checkboxes label {
+	display: inline-block;
+}
+
+.StripeElement {
+	background-color: white;
+	height: auto;
+	padding: 10px 12px;
+	border-radius: 4px;
+	border: 1px solid transparent;
+	box-shadow: 0 1px 3px 0 #e6ebf1;
+	-webkit-transition: box-shadow 150ms ease;
+	transition: box-shadow 150ms ease;
+}
+
+.StripeElement--focus {
+	box-shadow: 0 1px 3px 0 #cfd7df;
+}
+
+.StripeElement--invalid {
+	border-color: #fa755a;
+}
+
+.StripeElement--webkit-autofill {
+	background-color: #fefde5 !important;
+}
+
+
+/**************************\
+  Basic Modal Styles
+\**************************/
+
+.zeen101-modal {
+    display: none;
+}
+
+.zeen101-modal.is-open {
+	z-index: 99999;
+   display: block;
+}
+
+
+.zeen101-modal .modal__overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: rgba(0,0,0,0.6);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 9999;
+}
+
+.zeen101-modal .modal__container {
+  background-color: #fff;
+  padding: 30px;
+  max-width: 500px;
+  max-height: 100vh;
+  border-radius: 4px;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.zeen101-modal .modal__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  display: none;
+}
+
+.zeen101-modal .modal__title {
+  margin-top: 0;
+  margin-bottom: 0;
+  font-weight: 600;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  box-sizing: border-box;
+}
+
+.zeen101-modal .modal__close {
+  background: transparent;
+  border: 0;
+}
+
+.zeen101-modal .modal__header .modal__close:before { content: "\2715"; }
+
+.zeen101-modal .modal__content {
+  margin-top: 2rem;
+  margin-bottom: 2rem;
+  line-height: 1.5;
+  color: rgba(0,0,0,.8);
+}
+
+.zeen101-modal .modal__btn {
+  font-size: .875rem;
+  padding-left: 1rem;
+  padding-right: 1rem;
+  padding-top: .5rem;
+  padding-bottom: .5rem;
+  background-color: #e6e6e6;
+  color: rgba(0,0,0,.8);
+  border-radius: .25rem;
+  border-style: none;
+  border-width: 0;
+  cursor: pointer;
+  -webkit-appearance: button;
+  text-transform: none;
+  overflow: visible;
+  line-height: 1.15;
+  margin: 0;
+  will-change: transform;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+  transition: -webkit-transform .25s ease-out;
+  transition: transform .25s ease-out;
+  transition: transform .25s ease-out,-webkit-transform .25s ease-out;
+}
+
+.zeen101-modal .modal__btn:focus, .modal__btn:hover {
+  -webkit-transform: scale(1.05);
+  transform: scale(1.05);
+}
+
+.zeen101-modal .modal__btn-primary, .zeen101-modal .modal__btn-primary:visited {
+  background: #32A3E4;
+  color: #fff;
+	padding: 10px;
+	text-decoration: none;
+	border-radius: 3px;
+	box-shadow: none;
+	font-size: 14px;
+	line-height: 1;
+}
+
+.zeen101-modal .modal__btn-secondary, .zeen101-modal .modal__btn-secondary:visited {
+	background: #ddd;
+	color: #000;
+	padding: 10px;
+	text-decoration: none;
+	border-radius: 3px;
+	border: 0;
+	box-shadow: none;
+	font-size: 14px;
+	line-height: 1;
+}
+
+.zeen101-modal .modal__btn-secondary:hover {
+	background: #ccc;
+	color: #000;
+}
+
+
+@keyframes mmfadeIn {
+    from { opacity: 0; }
+      to { opacity: 1; }
+}
+
+@keyframes mmfadeOut {
+    from { opacity: 1; }
+      to { opacity: 0; }
+}
+
+@keyframes mmslideIn {
+  from { transform: translateY(15%); }
+    to { transform: translateY(0); }
+}
+
+@keyframes mmslideOut {
+    from { transform: translateY(0); }
+    to { transform: translateY(-10%); }
+}
+
+.zeen101-modal[aria-hidden="false"] .modal__overlay {
+  animation: mmfadeIn .3s cubic-bezier(0.0, 0.0, 0.2, 1);
+}
+
+.zeen101-modal[aria-hidden="false"] .modal__container {
+  animation: mmslideIn .3s cubic-bezier(0, 0, .2, 1);
+}
+
+.zeen101-modal[aria-hidden="true"] .modal__overlay {
+  animation: mmfadeOut .3s cubic-bezier(0.0, 0.0, 0.2, 1);
+}
+
+.zeen101-modal[aria-hidden="true"] .modal__container {
+  animation: mmslideOut .3s cubic-bezier(0, 0, .2, 1);
+}
+
+.zeen101-modal .modal__container,
+.zeen101-modal .modal__overlay {
+  will-change: transform;
+}
+/* Free subscriber recognition and upgrade prompt on the account page. */
+
+.leaky-paywall-subscriber-since {
+	margin: 0 0 1.5em;
+	opacity: .8;
+}
+
+.leaky-paywall-upgrade-prompt {
+	margin: 2em 0;
+	padding-top: 1.5em;
+	border-top: 1px solid rgba(0, 0, 0, .15);
+}
+
+.leaky-paywall-upgrade-prompt-heading {
+	margin: 0 0 .25em;
+}
+
+.leaky-paywall-upgrade-prompt-description {
+	margin: 0 0 1em;
+}
+
+.leaky-paywall-upgrade-prompt-action {
+	margin: 0;
+}
+
+.leaky-paywall-upgrade-prompt-button {
+	display: inline-block;
+	padding: 8px 18px;
+	border: 1px solid currentColor;
+	border-radius: 4px;
+	text-decoration: none;
 }

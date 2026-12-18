@@ -11,2200 +11,1426 @@
  *
  * @since 1.0.0
  */
-if ( ! class_exists( 'Leaky_Paywall' ) ) {
-	
-	class Leaky_Paywall {
-		
-		private $plugin_name	= LEAKY_PAYWALL_NAME;
-		private $plugin_slug	= LEAKY_PAYWALL_SLUG;
-		private $basename		= LEAKY_PAYWALL_BASENAME;
-		
-		/**
-		 * Class constructor, puts things in motion
-		 *
-		 * @since 1.0.0
-		 */
-		function __construct() {
-		
-			$settings = $this->get_settings();
-			
-			add_action( 'admin_notices', array( $this, 'update_notices' ) );
-			
-			add_action( 'http_api_curl', array( $this, 'force_ssl_version' ) );
-		
-			add_action( 'admin_init', array( $this, 'upgrade' ) );
-			
-			add_action( 'admin_enqueue_scripts', array( $this, 'admin_wp_enqueue_scripts' ) );
-			add_action( 'admin_print_styles', array( $this, 'admin_wp_print_styles' ) );
-			add_action( 'wp_enqueue_scripts', array( $this, 'frontend_scripts' ) );
-					
-			add_action( 'admin_menu', array( $this, 'admin_menu' ) );
+class Leaky_Paywall {
 
-			add_action( 'wp_ajax_leaky_paywall_process_notice_link', array( $this, 'ajax_process_notice_link' ) );
-				
-			add_action( 'wp', array( $this, 'process_content_restrictions' ) );
+	/**
+	 * Leaky Paywall Name
+	 *
+	 * @var string
+	 */
+	private $plugin_name = LEAKY_PAYWALL_NAME;
 
-			add_action( 'init', array( $this, 'process_js_restrictions' ) );
-			
-			if ( 'on' === $settings['restrict_pdf_downloads'] ) {
-				add_filter( 'issuem_pdf_attachment_url', array( $this, 'restrict_pdf_attachment_url' ), 10, 2 );
-			}	
-			
-			if ( in_array( 'paypal_standard', $settings['payment_gateway'] ) || in_array( 'paypal-standard', $settings['payment_gateway'] ) ) {
-				
-				if ( empty( $settings['paypal_live_api_username'] ) || empty( $settings['paypal_live_api_password'] ) || empty( $settings['paypal_live_api_secret'] ) ) {
-					
-					add_action( 'admin_notices', array( $this, 'paypal_standard_secure_notice' ) );
-					
-				}
-				
+	/**
+	 * Leaky Paywall Slug
+	 *
+	 * @var string
+	 */
+	private $plugin_slug = LEAKY_PAYWALL_SLUG;
+
+	/**
+	 * Leaky Paywall Basename
+	 *
+	 * @var string
+	 */
+	private $basename = LEAKY_PAYWALL_BASENAME;
+
+	/**
+	 * the_content callback added while an ability runs outside a REST request.
+	 *
+	 * @var array|null
+	 */
+	private $ability_content_filter = null;
+
+	/**
+	 * How many ability executions are in progress, so nested calls only
+	 * remove the content filter when the outermost one finishes.
+	 *
+	 * @var int
+	 */
+	private $ability_depth = 0;
+
+	/**
+	 * Whether the JavaScript method's fallback prompt has been added to the
+	 * post content, so it is added once per page.
+	 *
+	 * @var bool
+	 */
+	private $js_fallback_added = false;
+
+	/**
+	 * Class constructor, puts things in motion
+	 *
+	 * @since 1.0.0
+	 */
+	public function __construct() {
+
+
+		add_action( 'admin_enqueue_scripts', array( $this, 'admin_wp_enqueue_scripts' ) );
+		add_filter('script_loader_tag', array( $this, 'add_type_attribute' ) , 10, 3);
+		add_action( 'admin_print_styles', array( $this, 'admin_wp_print_styles' ) );
+		add_action( 'wp_enqueue_scripts', array( $this, 'frontend_scripts' ) );
+
+		add_action( 'admin_menu', array( $this, 'admin_menu' ) );
+		add_action( 'admin_menu', array( $this, 'suppress_legacy_reporting_tool_menu' ), 999 );
+		add_action( 'admin_menu', array( $this, 'suppress_legacy_bulk_import_menu' ), 999 );
+		add_action( 'admin_notices', array( $this, 'multiple_levels_deactivation_notice' ) );
+		add_action( 'admin_notices', array( $this, 'reporting_tool_deactivation_notice' ) );
+		add_action( 'admin_notices', array( $this, 'bulk_import_deactivation_notice' ) );
+
+		add_action( 'wp_ajax_leaky_paywall_process_notice_link', array( $this, 'ajax_process_notice_link' ) );
+		add_action( 'wp_ajax_leaky_paywall_add_subscriber', array( $this, 'ajax_add_subscriber' ) );
+
+		add_action( 'wp', array( $this, 'process_content_restrictions' ) );
+		add_action( 'wp', array( $this, 'process_pdf_restrictions' ) );
+		add_action( 'rest_api_init', array( $this, 'process_rest_content_restrictions' ) );
+		add_filter( 'wp_register_ability_args', array( $this, 'restrict_ability_content' ) );
+		add_action( 'wp_head', array( $this, 'output_paywall_schema' ) );
+
+		add_filter( 'issuem_pdf_attachment_url', array( $this, 'restrict_pdf_attachment_url' ), 10, 2 );
+	}
+
+	/**
+	 * Process restrictions with WP REST API
+	 */
+	public function process_rest_content_restrictions() {
+
+		// rest_api_init also fires on normal page loads when a plugin calls
+		// rest_get_server() early. Only filter content for real REST requests.
+		if ( ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+			return;
+		}
+
+		$restrictions = new Leaky_Paywall_Restrictions();
+		add_filter( 'the_content', array( $restrictions, 'process_rest_content_restrictions' ) );
+
+	}
+
+	/**
+	 * Restrict content rendered by an ability that runs outside a REST request.
+	 *
+	 * Abilities such as core/content-query (WP 7.2) render the_content for any
+	 * logged-in user. Over REST, process_rest_content_restrictions() already
+	 * filters it; when an ability runs from PHP (the MCP Adapter's WP-CLI
+	 * transport, or a plugin calling WP_Ability::execute() for the current
+	 * reader), nothing did, and restricted posts came back in full.
+	 *
+	 * Wraps each ability's execute callback rather than using the
+	 * wp_before/after_execute_ability actions, because the after action does
+	 * not fire when the callback errors or throws, which would leave the
+	 * filter on for the rest of the request.
+	 *
+	 * @param array $args Ability registration arguments.
+	 * @return array
+	 */
+	public function restrict_ability_content( $args ) {
+		if ( ! is_array( $args ) || empty( $args['execute_callback'] ) || ! is_callable( $args['execute_callback'] ) ) {
+			return $args;
+		}
+
+		$callback = $args['execute_callback'];
+
+		$args['execute_callback'] = function ( ...$callback_args ) use ( $callback ) {
+			$this->start_ability_content_restrictions();
+
+			try {
+				return $callback( ...$callback_args );
+			} finally {
+				$this->stop_ability_content_restrictions();
 			}
-			
+		};
+
+		return $args;
+	}
+
+	/**
+	 * Add the REST content filter for the duration of an ability's callback.
+	 */
+	private function start_ability_content_restrictions() {
+		++$this->ability_depth;
+
+		if ( ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || null !== $this->ability_content_filter ) {
+			return;
 		}
 
-		public function process_js_restrictions() 
-		{
+		$this->ability_content_filter = array( new Leaky_Paywall_Restrictions(), 'process_rest_content_restrictions' );
+		add_filter( 'the_content', $this->ability_content_filter );
+	}
 
+	/**
+	 * Remove the filter added by start_ability_content_restrictions() once the
+	 * outermost ability finishes, so later front-end rendering is unaffected.
+	 */
+	private function stop_ability_content_restrictions() {
+		$this->ability_depth = max( 0, $this->ability_depth - 1 );
+
+		if ( $this->ability_depth > 0 || null === $this->ability_content_filter ) {
+			return;
+		}
+
+		remove_filter( 'the_content', $this->ability_content_filter );
+		$this->ability_content_filter = null;
+	}
+
+	/**
+	 * Process restrictions with javascript
+	 *
+	 * Note: The AJAX handlers are no longer needed when using the REST API
+	 * restriction check (leaky-paywall-check.js). The REST endpoint registered
+	 * by Leaky_Paywall_REST_Restrictions handles all restriction checks.
+	 */
+	public function process_js_content_restrictions() {
+	}
+
+	/**
+	 * Process restrictions with php
+	 */
+	public function process_content_restrictions() {
+		if ( is_admin() ) {
+			return;
+		}
+
+		if ( 'js' === leaky_paywall_get_restriction_method( $this->get_restriction_post_id() ) ) {
+			return;
+		}
+
+		$restrictions = new Leaky_Paywall_Restrictions();
+		$restrictions->process_content_restrictions();
+	}
+
+	/**
+	 * The post a restriction method is chosen for: the one being viewed,
+	 * or 0 on anything that isn't a single post or page.
+	 *
+	 * @since 5.2.2
+	 *
+	 * @return int
+	 */
+	private function get_restriction_post_id() {
+		return is_singular() ? (int) get_queried_object_id() : 0;
+	}
+
+	/**
+	 * Process restrictions for IssueM PDFs
+	 */
+	public function process_pdf_restrictions() {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- reads request parameters to choose what to show or where to go; reviewed for 5.3.3, nothing here acts on them without its own check.
+		if ( isset( $_GET['issuem-pdf-download'] ) ) {
 			$restrictions = new Leaky_Paywall_Restrictions();
-			$restrictions->process_js();
+			$restrictions->pdf_access();
+		}
+	}
+	// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+	/**
+	 * Output JSON-LD schema markup for paywalled content
+	 *
+	 * @since 5.0
+	 */
+	public function output_paywall_schema() {
+		if ( ! is_singular() ) {
+			return;
 		}
 
-		public function process_content_restrictions() 
-		{
-			$restrictions = new Leaky_Paywall_Restrictions();
-			$restrictions->process();
+		$settings = get_leaky_paywall_settings();
+
+		if ( empty( $settings['paywall_schema_markup'] ) || 'on' !== $settings['paywall_schema_markup'] ) {
+			return;
 		}
-		
-		public function restrict_pdf_attachment_url( $attachment_url, $attachment_id ) {
+
+		$restrictions = new Leaky_Paywall_Restrictions( get_the_ID() );
+
+		if ( ! $restrictions->post_is_restricted_by_rules() ) {
+			return;
+		}
+
+		$schema = array(
+			'@context'            => 'https://schema.org',
+			'@type'               => apply_filters( 'leaky_paywall_schema_type', 'Article', get_the_ID() ),
+			'headline'            => get_the_title(),
+			'isAccessibleForFree' => false,
+			'hasPart'             => array(
+				'@type'               => 'WebPageElement',
+				'isAccessibleForFree' => false,
+				'cssSelector'         => apply_filters( 'leaky_paywall_schema_css_selector', '.entry-content' ),
+			),
+		);
+
+		echo '<script type="application/ld+json">' . wp_json_encode( $schema, JSON_UNESCAPED_SLASHES ) . '</script>' . "\n";
+	}
+
+	/**
+	 * Send the user to the my account page if they user has paid and they try to access the login page
+	 *
+	 * @since 4.10.3
+	 */
+	public function redirect_from_login_page() {
+		$settings = get_leaky_paywall_settings();
+
+		if ( ! empty( $settings['page_for_login'] ) && is_page( $settings['page_for_login'] ) ) {
+
+			if ( ! empty( $settings['page_for_profile'] ) ) {
+				wp_safe_redirect( get_page_link( $settings['page_for_profile'] ) );
+				exit;
+			} elseif ( ! empty( $settings['page_for_subscription'] ) ) {
+				wp_safe_redirect( get_page_link( $settings['page_for_subscription'] ) );
+				exit;
+			}
+		}
+	}
+
+	/**
+	 * Process the passwordless login functionality
+	 *
+	 * @since 4.10.3
+	 */
+	public function process_passwordless_login() {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- reads request parameters to choose what to show or where to go; reviewed for 5.3.3, nothing here acts on them without its own check.
+		$settings = get_leaky_paywall_settings();
+
+		if ( ! empty( $settings['page_for_login'] ) && is_page( $settings['page_for_login'] ) ) {
+
+			if ( empty( $_REQUEST['r'] ) ) {
+				return;
+			}
+
+			$login_hash = sanitize_text_field( wp_unslash( $_REQUEST['r'] ) );
+
+			if ( verify_leaky_paywall_login_hash( $login_hash ) ) {
+
+				leaky_paywall_attempt_login( $login_hash );
+				if ( ! empty( $settings['page_for_profile'] ) ) {
+					wp_safe_redirect( get_page_link( $settings['page_for_profile'] ) );
+					exit;
+				} elseif ( ! empty( $settings['page_for_subscription'] ) ) {
+					wp_safe_redirect( get_page_link( $settings['page_for_subscription'] ) );
+					exit;
+				}
+			} else {
+
+				$output = '<h3>' . __( 'Invalid or Expired Login Link', 'leaky-paywall' ) . '</h3>';
+				/* Translators: %s - page for login url */
+				$output .= '<p>' . sprintf( __( 'Sorry, this login link is invalid or has expired. <a href="%s">Try again?</a>', 'leaky-paywall' ), get_page_link( $settings['page_for_login'] ) ) . '</p>';
+				/* Translators: %s - site name */
+				$output .= '<a href="' . get_home_url() . '">' . sprintf( __( 'back to %s', 'leaky-paywall' ), $settings['site_name'] ) . '</a>';
+
+				$message = apply_filters( 'leaky_paywall_invalid_login_link' );
+
+				wp_die( esc_attr( $message ), esc_attr( $output ) );
+			}
+		}
+	}
+	// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+	/**
+	 * Restrict a PDF attachment url
+	 *
+	 * @param string $attachment_url The attachment url.
+	 * @param int    $attachment_id The id of the attachment.
+	 * @return string The new attachment url
+	 */
+	public function restrict_pdf_attachment_url( $attachment_url, $attachment_id ) {
+
+		$settings = get_leaky_paywall_settings();
+
+		if ( 'on' === $settings['restrict_pdf_downloads'] ) {
 			return esc_url( add_query_arg( 'issuem-pdf-download', $attachment_id ) );
 		}
-		
-		/**
-		 * Initialize pigeonpack Admin Menu
-		 *
-		 * @since 1.0.0
-		 * @uses add_menu_page() Creates Pigeon Pack menu
-		 * @uses add_submenu_page() Creates Settings submenu to Pigeon Pack menu
-		 * @uses add_submenu_page() Creates Help submenu to Pigeon Pack menu
-		 * @uses do_action() To call 'pigeonpack_admin_menu' for future addons
-		 */
-		function admin_menu() {
-					
-			add_menu_page( __( 'Leaky Paywall', 'leaky-paywall' ), __( 'Leaky Paywall', 'leaky-paywall' ), apply_filters( 'manage_leaky_paywall_settings', 'manage_options' ), 'issuem-leaky-paywall', array( $this, 'settings_page' ), LEAKY_PAYWALL_URL . '/images/anvil-16x16.png' );
-			
-			add_submenu_page( 'issuem-leaky-paywall', __( 'Settings', 'leaky-paywall' ), __( 'Settings', 'leaky-paywall' ), apply_filters( 'manage_leaky_paywall_settings', 'manage_options' ), 'issuem-leaky-paywall', array( $this, 'settings_page' ) );
-						
-			add_submenu_page( 'issuem-leaky-paywall', __( 'Subscribers', 'leaky-paywall' ), __( 'Subscribers', 'leaky-paywall' ), apply_filters( 'manage_leaky_paywall_settings', 'manage_options' ), 'leaky-paywall-subscribers', array( $this, 'subscribers_page' ) );
-									
-			add_submenu_page( false, __( 'Update', 'leaky-paywall' ), __( 'Update', 'leaky-paywall' ), apply_filters( 'manage_leaky_paywall_settings', 'manage_options' ), 'leaky-paywall-update', array( $this, 'update_page' ) );
 
-			add_submenu_page( 'issuem-leaky-paywall', __( 'Add-Ons', 'leaky-paywall' ), __( 'Add-Ons', 'leaky-paywall' ), apply_filters( 'manage_leaky_paywall_settings', 'manage_options' ), 'leaky-paywall-addons', array( $this, 'addons_page' ) );
-			
+		return $attachment_url;
+
+	}
+
+	/**
+	 * Initialize pigeonpack Admin Menu
+	 *
+	 * @since 1.0.0
+	 * @uses add_menu_page() Creates Pigeon Pack menu
+	 * @uses add_submenu_page() Creates Settings submenu to Pigeon Pack menu
+	 * @uses add_submenu_page() Creates Help submenu to Pigeon Pack menu
+	 * @uses do_action() To call 'pigeonpack_admin_menu' for future addons
+	 */
+	public function admin_menu() {
+
+		$dashboard        = new Leaky_Paywall_Dashboard();
+		$settings         = new Leaky_Paywall_Settings();
+		$insights         = new Leaky_Paywall_Insights();
+		$admin_subscriber = new Leaky_Paywall_Admin_Subscriber();
+
+		$capability = apply_filters( 'manage_leaky_paywall_settings', 'manage_options' );
+		$admin_icon = $this->get_svg();
+
+		add_menu_page( __( 'Leaky Paywall', 'leaky-paywall' ), __( 'Leaky Paywall', 'leaky-paywall' ), $capability, 'issuem-leaky-paywall', array( $dashboard, 'dashboard_page' ), $admin_icon );
+
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Dashboard', 'leaky-paywall' ), __( 'Dashboard', 'leaky-paywall' ), $capability, 'issuem-leaky-paywall', array( $dashboard, 'dashboard_page' ) );
+
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Settings', 'leaky-paywall' ), __( 'Settings', 'leaky-paywall' ), $capability, 'leaky-paywall-settings', array( $settings, 'settings_page' ) );
+
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Subscribers', 'leaky-paywall' ), __( 'Subscribers', 'leaky-paywall' ), $capability, 'leaky-paywall-subscribers', array( $admin_subscriber, 'show_subscribers_page' ) );
+
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Transactions', 'leaky-paywall' ), __( 'Transactions', 'leaky-paywall' ), $capability, 'edit.php?post_type=lp_transaction' );
+
+		$tools = new Leaky_Paywall_Tools();
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Tools', 'leaky-paywall' ), __( 'Tools', 'leaky-paywall' ), $capability, 'leaky-paywall-tools', array( $tools, 'tools_page' ) );
+
+		$extensions_page = isset( $GLOBALS['leaky_paywall_extensions_page'] ) ? $GLOBALS['leaky_paywall_extensions_page'] : new Leaky_Paywall_Extensions_Page();
+		add_submenu_page( 'issuem-leaky-paywall', __( 'Extensions', 'leaky-paywall' ), __( 'Extensions', 'leaky-paywall' ), $capability, 'leaky-paywall-extensions', array( $extensions_page, 'render_page' ) );
+
+		$license_page = new Leaky_Paywall_License_Page();
+		add_submenu_page( 'issuem-leaky-paywall', __( 'License', 'leaky-paywall' ), __( 'License', 'leaky-paywall' ), $capability, 'leaky-paywall-license', array( $license_page, 'render_page' ) );
+
+		if ( ! leaky_paywall_is_pro() ) {
+			add_submenu_page( 'issuem-leaky-paywall', __( 'Upgrade', 'leaky-paywall' ), __( 'Upgrade', 'leaky-paywall' ), $capability, 'leaky-paywall-upgrade', array( $this, 'upgrade_page' ) );
 		}
-		
-				
-		
-		
-		/**
-		 * Prints backend IssueM styles
-		 *
-		 * @since 1.0.0
-		 */
-		function admin_wp_print_styles() {
-		
-			global $hook_suffix;
-			
-			if ( 'leaky-paywall_page_leaky-paywall-subscribers' === $hook_suffix
-				|| 'toplevel_page_issuem-leaky-paywall' === $hook_suffix
-				|| 'index.php' === $hook_suffix
-				|| 'leaky-paywall_page_leaky-paywall-addons' === $hook_suffix )
+
+
+	}
+
+
+	/**
+	 * Prints backend Leaky Paywall styles
+	 *
+	 * @global $hook_suffix
+	 * @since 1.0.0
+	 */
+	public function admin_wp_print_styles() {
+		global $hook_suffix;
+
+		if (
+			'leaky-paywall_page_leaky-paywall-subscribers' === $hook_suffix
+			|| 'toplevel_page_issuem-leaky-paywall' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-settings' === $hook_suffix
+			|| 'index.php' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-upgrade' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-insights' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-tools' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-license' === $hook_suffix
+			|| 'leaky-paywall_page_leaky-paywall-extensions' === $hook_suffix
+			|| 'admin_page_leaky-paywall-setup' === $hook_suffix
+		) {
+			wp_enqueue_style( 'leaky_paywall_admin_style', LEAKY_PAYWALL_URL . 'css/issuem-leaky-paywall-admin.css', '', LEAKY_PAYWALL_VERSION );
+		}
+
+		if ( 'leaky-paywall_page_leaky-paywall-insights' === $hook_suffix ) {
+			wp_enqueue_style( 'leaky_paywall_admin_insights_style', LEAKY_PAYWALL_URL . 'css/leaky-paywall-admin-insights.css', '', LEAKY_PAYWALL_VERSION );
+		}
+
+		if ( 'leaky-paywall_page_leaky-paywall-tools' === $hook_suffix ) {
+			wp_enqueue_style( 'jquery-ui-css', LEAKY_PAYWALL_URL . 'css/jquery-ui-1.10.4-smoothness/jquery-ui.css', array(), '1.10.4' );
+		}
+
+		if ( 'toplevel_page_issuem-leaky-paywall' === $hook_suffix ) {
+			wp_enqueue_style( 'leaky_paywall_admin_dashboard_style', LEAKY_PAYWALL_URL . 'css/leaky-paywall-admin-dashboard.css', '', LEAKY_PAYWALL_VERSION );
+		}
+
+		if ( 'post.php' === $hook_suffix || 'post-new.php' === $hook_suffix ) {
+			wp_enqueue_style( 'leaky_paywall_post_style', LEAKY_PAYWALL_URL . 'css/issuem-leaky-paywall-post.css', '', LEAKY_PAYWALL_VERSION );
+
+			$screen = get_current_screen();
+			if ( $screen && 'lp_transaction' === $screen->post_type ) {
 				wp_enqueue_style( 'leaky_paywall_admin_style', LEAKY_PAYWALL_URL . 'css/issuem-leaky-paywall-admin.css', '', LEAKY_PAYWALL_VERSION );
-				
-			if ( 'post.php' === $hook_suffix || 'post-new.php' === $hook_suffix )
-				wp_enqueue_style( 'leaky_paywall_post_style', LEAKY_PAYWALL_URL . 'css/issuem-leaky-paywall-post.css', '', LEAKY_PAYWALL_VERSION );
-			
-		}
-	
-		/**
-		 * Enqueues backend IssueM styles
-		 *
-		 * @since 1.0.0
-		 */
-		function admin_wp_enqueue_scripts( $hook_suffix ) {
-			
-			if ( 'toplevel_page_issuem-leaky-paywall' === $hook_suffix ) {
-				wp_enqueue_script( 'leaky_paywall_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-settings.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
-			}
-				
-			if ( 'leaky-paywall_page_leaky-paywall-subscribers' === $hook_suffix ) {
-
-				wp_enqueue_script( 'leaky_paywall_subscribers_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-subscribers.js', array( 'jquery-ui-datepicker' ), LEAKY_PAYWALL_VERSION );
-				wp_enqueue_style( 'jquery-ui-css', '//ajax.googleapis.com/ajax/libs/jqueryui/1.10.4/themes/smoothness/jquery-ui.css' );
-			}
-
-
-			wp_localize_script( 'leaky_paywall_subscribers_js', 'leaky_paywall_notice_ajax',
-            array( 
-            	'ajaxurl' => admin_url( 'admin-ajax.php' ),
-            	'lpNoticeNonce' => wp_create_nonce( 'leaky-paywall-notice-nonce')
-             ) );
-
-				
-			if ( 'post.php' === $hook_suffix|| 'post-new.php' === $hook_suffix )
-				wp_enqueue_script( 'leaky_paywall_post_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-post.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
-				
-			
-		}
-		
-		/**
-		 * Enqueues frontend scripts and styles
-		 *
-		 * @since 1.0.0
-		 */
-		function frontend_scripts() {
-
-			$settings = $this->get_settings();
-			
-			if ( $settings['css_style'] == 'default' ) {
-				wp_enqueue_style( 'issuem-leaky-paywall', LEAKY_PAYWALL_URL . '/css/issuem-leaky-paywall.css', '', LEAKY_PAYWALL_VERSION );
-			}
-			
-			if ( 'on' === $settings['enable_js_cookie_restrictions'] ) {
-				wp_enqueue_script( 'js_cookie_js', LEAKY_PAYWALL_URL . 'js/js-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
-				wp_enqueue_script( 'leaky_paywall_cookie_js', LEAKY_PAYWALL_URL . 'js/leaky-paywall-cookie.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION );
-
-				wp_localize_script( 'leaky_paywall_cookie_js', 'leaky_paywall_cookie_ajax',
-		            array( 
-		            	'ajaxurl' => admin_url( 'admin-ajax.php', 'relative' )
-		             ) 
-		        );
-			}
-			
-		}
-		
-		/**
-		 * Check if zeen101's Leaky Paywall MultiSite options are enabled
-		 *
-		 * @since CHANGEME
-		 */
-		function is_site_wide_enabled() {
-			return ( is_multisite() ) ? get_site_option( 'issuem-leaky-paywall-site-wide' ) : false;
-		}
-		
-		/**
-		 * Get zeen101's Leaky Paywall options
-		 *
-		 * @since 1.0.0
-		 */
-		function get_settings() {
-
-			$default_email_body = 'PLEASE EDIT THIS CONTENT - You can use simple html, including images.
-
-			Thank you for subscribing to %sitename% and welcome to our community!
-
-			Your account is activated.
-
-			As a member you will gain more insight into the topics you care about, gain access to the latest articles, and you will gain a greater understanding of the events that are shaping our time. With a Digital Subscription, you also get our official Mobile App for FREE. Get the apps here: http://OurPublication.com/apps
-
-			<b>How to login:</b>
-
-			Go to: http://OurPublication.com/my-account/ (this is the “Page for Profile” setting in Leaky Paywall Settings)
-			Username: %username%
-			Password: %password%
-
-			Use some social media to tell your friends that you are on the journey with us https://twitter.com/OurPublication 
-
-			TWEET: I just subscribed to Our Publication. Join up and be awesome! www.ourpublication.com
-
-			Facebook https://www.facebook.com/ourpublication/
-
-			Instagram https://www.instagram.com/ourpublication/
-
-			LinkedIn https://www.linkedin.com/groups/12345678
-
-			We love feedback… please help us make your publication better by emailing info@ourpublication.pub … and thanks again!';
-			
-			$defaults = array( 
-				'page_for_login'				=> 0, /* Site Specific */
-				'page_for_subscription'			=> 0, /* Site Specific */
-				'page_for_register'				=> 0, /* Site Specific */
-				'page_for_after_subscribe'		=> 0,
-				'page_for_profile'				=> 0, /* Site Specific */
-				'custom_excerpt_length'			=> '',
-				'login_method'					=> 'traditional', //default over passwordless
-				'post_types'					=> ACTIVE_ISSUEM ? array( 'article' ) : array( 'post' ), /* Site Specific */
-				'free_articles'					=> 2,
-				'cookie_expiration' 			=> 24,
-				'cookie_expiration_interval' 	=> 'day',
-				'subscribe_login_message'		=> __( '<a href="{{SUBSCRIBE_URL}}">Subscribe</a> or <a href="{{LOGIN_URL}}">log in</a> to read the rest of this content.', 'leaky-paywall' ),
-				'subscribe_upgrade_message'		=> __( 'You must <a href="{{SUBSCRIBE_URL}}">upgrade your account</a> to read the rest of this content.', 'leaky-paywall' ),
-				'css_style'						=> 'default',
-				'enable_user_delete_account'	=> 'off',
-				'site_name'						=> get_option( 'blogname' ), /* Site Specific */
-				'from_name'						=> get_option( 'blogname' ), /* Site Specific */
-				'from_email'					=> get_option( 'admin_email' ), /* Site Specific */
-				'new_subscriber_email'			=> 'off',
-				'new_email_subject'				=> '',
-				'new_email_body'				=> $default_email_body,
-				'renewal_reminder_email'		=> 'on',
-				'renewal_reminder_email_subject'=> '',
-				'renewal_reminder_email_body'	=> '',
-				'renewal_reminder_days_before'   => '7',
-				'new_subscriber_admin_email'	=> 'off',
-				'payment_gateway'				=> array( 'stripe_checkout' ),
-				'test_mode'						=> 'off',
-				'live_secret_key'				=> '',
-				'live_publishable_key'			=> '',
-				'test_secret_key'				=> '',
-				'test_publishable_key'			=> '',
-				'enable_paypal_on_registration' => 'off',
-				'paypal_live_email'				=> '',
-				'paypal_live_api_username'		=> '',
-				'paypal_live_api_password'		=> '',
-				'paypal_live_api_secret'		=> '',
-				'paypal_image_url'				=> '',
-				'paypal_sand_email'				=> '',
-				'paypal_sand_api_username'		=> '',
-				'paypal_sand_api_password'		=> '',
-				'paypal_sand_api_secret'		=> '',
-				'leaky_paywall_currency'		=> 'USD',
-				'leaky_paywall_currency_position'		=> 'left',
-				'leaky_paywall_thousand_separator'	=> ',',
-				'leaky_paywall_decimal_separator'	=> '.',
-				'leaky_paywall_decimal_number'	=> '2',
-				'restrict_pdf_downloads' 		=> 'off',
-				'enable_combined_restrictions'  => 'off',
-				'combined_restrictions_total_allowed' => '',
-				'enable_js_cookie_restrictions' => 'off',
-				'restrictions' 	=> array(
-					'post_types' => array(
-						'post_type' 	=> ACTIVE_ISSUEM ? 'article' : 'post',
-						'allowed_value' => 2,
-					)
-				),
-				'levels' => array(
-					'0' => array(
-						'label' 					=> __( 'Magazine Subscription', 'leaky-paywall' ),
-						'price' 					=> '',
-						'subscription_length_type' 	=> 'limited',
-						'interval_count' 			=> 1,
-						'interval' 					=> 'month',
-						'recurring' 				=> 'off',
-						'plan_id' 					=> '',
-						'post_types' => array(
-							array(
-								'post_type' 		=> ACTIVE_ISSUEM ? 'article' : 'post',
-								'allowed' 			=> 'unlimited',
-								'allowed_value' 	=> -1,
-							),
-						),
-						'deleted' 					=> 0,
-						'site' 						=> 'all',
-					)
-				),
-			);
-		
-			$defaults = apply_filters( 'leaky_paywall_default_settings', $defaults );
-			$settings = get_option( 'issuem-leaky-paywall' ); /* Site specific settings */
-			$settings = wp_parse_args( $settings, $defaults );
-			
-			if ( $this->is_site_wide_enabled() ) {
-				$site_wide_settings = get_site_option( 'issuem-leaky-paywall' );
-				/* These are all site-specific settings */
-				unset( $site_wide_settings['page_for_login'] );
-				unset( $site_wide_settings['page_for_subscription'] );
-				unset( $site_wide_settings['page_for_register'] );
-				unset( $site_wide_settings['page_for_after_subscribe'] );
-				unset( $site_wide_settings['page_for_profile'] );
-				unset( $site_wide_settings['post_types'] );
-				unset( $site_wide_settings['free_articles'] );
-				unset( $site_wide_settings['cookie_expiration'] );
-				unset( $site_wide_settings['cookie_expiration_interval'] );
-				unset( $site_wide_settings['subscribe_login_message'] );
-				unset( $site_wide_settings['subscribe_upgrade_message'] );
-				unset( $site_wide_settings['css_style'] );
-				unset( $site_wide_settings['site_name'] );
-				unset( $site_wide_settings['from_name'] );
-				unset( $site_wide_settings['from_email'] );
-				unset( $site_wide_settings['restrictions'] );
-				$site_wide_settings = apply_filters( 'leak_paywall_get_settings_site_wide_settings', $site_wide_settings );
-				$settings = wp_parse_args( $site_wide_settings, $settings );
-			}
-
-			$settings = apply_filters('leaky_paywall_multisite_premium', $settings);
-
-			return apply_filters( 'leaky_paywall_get_settings', $settings );
-			
-		}
-		
-		/**
-		 * Update zeen101's Leaky Paywall options
-		 *
-		 * @since 1.0.0
-		 */
-		function update_settings( $settings ) {
-			update_option( 'issuem-leaky-paywall', $settings );
-			if ( $this->is_site_wide_enabled() ) {
-				update_site_option( 'issuem-leaky-paywall', $settings );
 			}
 		}
-		
-		/**
-		 * Create and Display Leaky Paywall settings page
-		 *
-		 * @since 1.0.0
-		 */
-		function settings_page() {
-			
-			// Get the user options
-			$settings = $this->get_settings();
-			$settings_saved = false;
 
-			if(isset($_GET['tab'])) {
-				$tab = $_GET['tab'];
-			} else if ( $_GET['page'] == 'issuem-leaky-paywall' ) {
-				$tab = 'general';
-			} else {
-				$tab = '';
-			}
-
-			$settings_tabs = apply_filters('leaky_paywall_settings_tabs', array( 'general', 'subscriptions', 'payments', 'emails', 'licenses', 'help' ) );
-
-			$current_tab = apply_filters( 'leaky_paywall_current_tab', $tab, $settings_tabs );
-
-			if ( isset( $_REQUEST['update_leaky_paywall_settings'] ) ) {
-
-				if ( $current_tab == 'general' ) {
-
-					if ( !empty( $_REQUEST['site_wide_enabled'] ) ) {
-						update_site_option( 'issuem-leaky-paywall-site-wide', true );
-					} else {
-						update_site_option( 'issuem-leaky-paywall-site-wide', false );
-					}
-
-					if ( isset( $_POST['page_for_login'] ) ) {
-						$settings['page_for_login'] = absint( $_POST['page_for_login'] );
-					}
-
-					if ( isset( $_POST['page_for_subscription'] ) ) {
-						$settings['page_for_subscription'] = absint( $_POST['page_for_subscription'] );
-					}
-
-					if ( isset( $_POST['page_for_register'] ) ) {
-						$settings['page_for_register'] = absint( $_POST['page_for_register'] );
-					}
-
-					if ( isset( $_POST['page_for_after_subscribe'] ) ) {
-						$settings['page_for_after_subscribe'] = absint( $_POST['page_for_after_subscribe'] );
-					}
-
-					if ( isset( $_POST['page_for_profile'] ) ) {
-						$settings['page_for_profile'] = absint( $_POST['page_for_profile'] );
-					}
-
-					if ( isset( $_POST['custom_excerpt_length'] ) ) {
-						
-						if ( strlen( $_POST['custom_excerpt_length'] ) > 0 ) {
-							$settings['custom_excerpt_length'] = intval( $_POST['custom_excerpt_length'] );
-						} else {	
-							$settings['custom_excerpt_length'] = '';
-						}
-						
-					}
-
-
-						
-					if ( !empty( $_REQUEST['login_method'] ) )
-						$settings['login_method'] = $_REQUEST['login_method'];
-
-					if ( !empty( $_REQUEST['subscribe_login_message'] ) )
-						$settings['subscribe_login_message'] = trim( $_REQUEST['subscribe_login_message'] );
-						
-					if ( !empty( $_REQUEST['subscribe_upgrade_message'] ) )
-						$settings['subscribe_upgrade_message'] = trim( $_REQUEST['subscribe_upgrade_message'] );
-						
-					if ( !empty( $_REQUEST['css_style'] ) )
-						$settings['css_style'] = $_REQUEST['css_style'];
-
-					
-
-					if ( !empty( $_REQUEST['enable_user_delete_account'] ) )
-						$settings['enable_user_delete_account'] = $_REQUEST['enable_user_delete_account'];
-					else
-						$settings['enable_user_delete_account'] = 'off';
-				}
-										
-				
-				if ( $current_tab == 'emails' ) {
-
-					if ( !empty( $_REQUEST['site_name'] ) )
-						$settings['site_name'] = sanitize_text_field( $_REQUEST['site_name'] );
-
-					if ( !empty( $_REQUEST['from_name'] ) )
-						$settings['from_name'] = sanitize_text_field( $_REQUEST['from_name'] );
-						
-					if ( !empty( $_REQUEST['from_email'] ) )
-						$settings['from_email'] = sanitize_text_field( $_REQUEST['from_email'] );
-
-					if ( !empty( $_POST['new_subscriber_email'] ) )
-						$settings['new_subscriber_email'] = $_POST['new_subscriber_email'];
-					else
-						$settings['new_subscriber_email'] = 'off';
-
-					if ( !empty( $_REQUEST['new_email_subject'] ) )
-						$settings['new_email_subject'] = sanitize_text_field( $_REQUEST['new_email_subject'] );
-
-					if ( !empty( $_REQUEST['new_email_body'] ) )
-						$settings['new_email_body'] = wp_kses_post( $_REQUEST['new_email_body'] );
-
-					if ( !empty( $_REQUEST['renewal_reminder_email'] ) )
-						$settings['renewal_reminder_email'] = $_REQUEST['renewal_reminder_email'];
-					else
-						$settings['renewal_reminder_email'] = 'off';
-
-					if ( !empty( $_POST['renewal_reminder_email_subject'] ) ) {
-						$settings['renewal_reminder_email_subject'] = sanitize_text_field( $_POST['renewal_reminder_email_subject'] );
-					}
-
-					if ( !empty( $_POST['renewal_reminder_email_body'] ) ) {
-						$settings['renewal_reminder_email_body'] = wp_kses_post( $_POST['renewal_reminder_email_body'] );
-					}
-
-					if ( !empty( $_POST['renewal_reminder_days_before'] ) ) {
-						$settings['renewal_reminder_days_before'] = sanitize_text_field( $_POST['renewal_reminder_days_before'] );
-					}
-
-					if ( !empty( $_REQUEST['new_subscriber_admin_email'] ) )
-						$settings['new_subscriber_admin_email'] = $_REQUEST['new_subscriber_admin_email'];
-					else
-						$settings['new_subscriber_admin_email'] = 'off';
-
-				}
-
-					
-				
-					
-				
-				
-				if ( $current_tab == 'subscriptions' ) {
-
-					if ( !empty( $_REQUEST['post_types'] ) )
-						$settings['post_types'] = $_REQUEST['post_types'];
-						
-					if ( isset( $_REQUEST['free_articles'] ) )
-						$settings['free_articles'] = trim( $_REQUEST['free_articles'] );
-
-					if ( !empty( $_REQUEST['cookie_expiration'] ) )
-						$settings['cookie_expiration'] = trim( $_REQUEST['cookie_expiration'] );
-						
-					if ( !empty( $_REQUEST['cookie_expiration_interval'] ) )
-						$settings['cookie_expiration_interval'] = trim( $_REQUEST['cookie_expiration_interval'] );
-
-					if ( !empty( $_REQUEST['restrict_pdf_downloads'] ) )
-						$settings['restrict_pdf_downloads'] = $_REQUEST['restrict_pdf_downloads'];
-					else
-						$settings['restrict_pdf_downloads'] = 'off';
-
-
-					if ( !empty( $_REQUEST['restrictions'] ) ) {
-						$settings['restrictions'] = $_REQUEST['restrictions'];
-					} else {
-						$settings['restrictions'] = array();
-					}
-
-					if ( !empty( $_POST['enable_combined_restrictions'] ) )
-						$settings['enable_combined_restrictions'] = $_POST['enable_combined_restrictions'];
-					else
-						$settings['enable_combined_restrictions'] = 'off';
-
-					if ( !empty( $_REQUEST['combined_restrictions_total_allowed'] ) )
-						$settings['combined_restrictions_total_allowed'] = trim( $_REQUEST['combined_restrictions_total_allowed'] );
-
-					if ( !empty( $_POST['enable_js_cookie_restrictions'] ) )
-						$settings['enable_js_cookie_restrictions'] = $_POST['enable_js_cookie_restrictions'];
-					else
-						$settings['enable_js_cookie_restrictions'] = 'off';
-
-					
-
-					if ( !empty( $_REQUEST['levels'] ) ) {
-						$settings['levels'] = $_REQUEST['levels'];
-					} 
-
-				}
-
-				if ( $current_tab == 'payments' ) {
-
-					if ( !empty( $_REQUEST['test_mode'] ) )
-						$settings['test_mode'] = $_REQUEST['test_mode'];
-					else
-						$settings['test_mode'] = apply_filters( 'zeen101_demo_test_mode', 'off' );
-						
-					if ( !empty( $_REQUEST['payment_gateway'] ) )
-						$settings['payment_gateway'] = $_REQUEST['payment_gateway'];
-					else
-						$settings['payment_gateway'] = array( 'stripe' );
-						
-					if ( !empty( $_REQUEST['live_secret_key'] ) )
-						$settings['live_secret_key'] = apply_filters( 'zeen101_demo_stripe_live_secret_key', trim( $_REQUEST['live_secret_key'] ) );
-						
-					if ( !empty( $_REQUEST['live_publishable_key'] ) )
-						$settings['live_publishable_key'] = apply_filters( 'zeen101_demo_stripe_live_publishable_key', trim( $_REQUEST['live_publishable_key'] ) );
-						
-					if ( !empty( $_REQUEST['test_secret_key'] ) )
-						$settings['test_secret_key'] = apply_filters( 'zeen101_demo_stripe_test_secret_key', trim( $_REQUEST['test_secret_key'] ) );
-						
-					if ( !empty( $_REQUEST['test_publishable_key'] ) )
-						$settings['test_publishable_key'] = apply_filters( 'zeen101_demo_stripe_test_publishable_key', trim( $_REQUEST['test_publishable_key'] ) );
-					
-					
-
-					if ( !empty( $_REQUEST['enable_paypal_on_registration'] ) )
-						$settings['enable_paypal_on_registration'] = $_REQUEST['enable_paypal_on_registration'];
-					else
-						$settings['enable_paypal_on_registration'] = apply_filters( 'zeen101_demo_enable_paypal_on_registration', 'off' );
-
-					if ( !empty( $_REQUEST['paypal_live_email'] ) )
-						$settings['paypal_live_email'] = apply_filters( 'zeen101_demo_paypal_live_email', trim( $_REQUEST['paypal_live_email'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_live_api_username'] ) )
-						$settings['paypal_live_api_username'] = apply_filters( 'zeen101_demo_paypal_live_api_username', trim( $_REQUEST['paypal_live_api_username'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_live_api_password'] ) )
-						$settings['paypal_live_api_password'] = apply_filters( 'zeen101_demo_paypal_live_api_password', trim( $_REQUEST['paypal_live_api_password'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_live_api_secret'] ) )
-						$settings['paypal_live_api_secret'] = apply_filters( 'zeen101_demo_paypal_live_api_secret', trim( $_REQUEST['paypal_live_api_secret'] ) );
-
-					if ( !empty( $_REQUEST['paypal_image_url'] ) )
-						$settings['paypal_image_url'] = trim( $_REQUEST['paypal_image_url'] );
-						
-					if ( !empty( $_REQUEST['paypal_sand_email'] ) )
-						$settings['paypal_sand_email'] = apply_filters( 'zeen101_demo_paypal_sand_email', trim( $_REQUEST['paypal_sand_email'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_sand_api_username'] ) )
-						$settings['paypal_sand_api_username'] = apply_filters( 'zeen101_demo_paypal_sand_api_username', trim( $_REQUEST['paypal_sand_api_username'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_sand_api_password'] ) )
-						$settings['paypal_sand_api_password'] = apply_filters( 'zeen101_demo_paypal_sand_api_password', trim( $_REQUEST['paypal_sand_api_password'] ) );
-						
-					if ( !empty( $_REQUEST['paypal_sand_api_secret'] ) )
-						$settings['paypal_sand_api_secret'] = apply_filters( 'zeen101_demo_paypal_sand_api_secret', trim( $_REQUEST['paypal_sand_api_secret'] ) );
-
-					if ( !empty( $_REQUEST['leaky_paywall_currency'] ) )
-						$settings['leaky_paywall_currency'] = trim( $_REQUEST['leaky_paywall_currency'] );
-
-					if ( isset( $_POST['leaky_paywall_currency_position'] ) ) {
-						$settings['leaky_paywall_currency_position'] = trim( $_POST['leaky_paywall_currency_position'] );
-					}
-
-					if ( isset( $_POST['leaky_paywall_thousand_separator'] ) ) {
-						$settings['leaky_paywall_thousand_separator'] = trim( $_POST['leaky_paywall_thousand_separator'] );
-					}
-
-					if ( isset( $_POST['leaky_paywall_decimal_separator'] ) ) {
-						$settings['leaky_paywall_decimal_separator'] = trim( $_POST['leaky_paywall_decimal_separator'] );
-					}
-
-					if ( isset( $_POST['leaky_paywall_decimal_number'] ) ) {
-						$settings['leaky_paywall_decimal_number'] = trim( $_POST['leaky_paywall_decimal_number'] );
-					}
-
-					
-					
-						
-
-				}
-					
-				
-
-				$settings = apply_filters( 'leaky_paywall_update_settings_settings', $settings, $current_tab );
-				
-				$this->update_settings( $settings );
-				$settings_saved = true;
-				
-				do_action( 'leaky_paywall_update_settings', $settings );
-				
-			}
-			
-			if ( $settings_saved ) {
-				
-				// update settings notification ?>
-				<div class="updated"><p><strong><?php _e( "Settings Updated", 'leaky-paywall' );?></strong></p></div>
-				<?php
-				
-			}
-			
-			// Display HTML form for the options below
-			?>
-			<div class=wrap>
-            <div style="width:70%;" class="postbox-container">
-            <div class="metabox-holder">	
-            <div class="meta-box-sortables ui-sortable">
-            
-                <form id="issuem" method="post" action="">
-            
-                    <h1 style='margin-bottom: 2px;' ><?php _e( "Leaky Paywall", 'leaky-paywall' ); ?></h1>
-
-                    	<?php 
-                    	if ( in_array($current_tab, $settings_tabs) )
-                    		{
-                    		?>
-                    		<h2 class="nav-tab-wrapper" style="margin-bottom: 10px;">
-                    			
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall');?>" class="nav-tab<?php if($current_tab == 'general') { ?> nav-tab-active<?php } ?>"><?php _e('General', 'leaky-paywall');?></a>
-
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=subscriptions');?>" class="nav-tab<?php if($current_tab == 'subscriptions') { ?> nav-tab-active<?php } ?>"><?php _e('Subscriptions', 'leaky-paywall');?></a>
-                    				
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=payments');?>" class="nav-tab<?php if($current_tab == 'payments') { ?> nav-tab-active<?php } ?>"><?php _e('Payments', 'leaky-paywall');?></a>
-
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=emails');?>" class="nav-tab<?php if($current_tab == 'emails') { ?> nav-tab-active<?php } ?>"><?php _e('Emails', 'leaky-paywall');?></a>
-
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=licenses');?>" class="nav-tab<?php if($current_tab == 'licenses') { ?> nav-tab-active<?php } ?>"><?php _e('Licenses', 'leaky-paywall');?></a>
-
-                    			<?php do_action( 'leaky_paywall_settings_tabs_links', $current_tab ); ?>
-
-                    			<a href="<?php echo admin_url('admin.php?page=issuem-leaky-paywall&tab=help');?>" class="nav-tab<?php if($current_tab == 'help') { ?> nav-tab-active<?php } ?>"><?php _e('Help', 'leaky-paywall');?></a>
-                    			
-                    		</h2>
-                    	<?php } // endif ?>
-  		
-						<?php do_action('leaky_paywall_before_settings', $current_tab ); ?>
-
-						<?php if ( $current_tab == 'general' ) : ?>
-
-						<?php do_action('leaky_paywall_before_general_settings'); ?>
-
-						<?php if ( is_multisite_premium() && is_super_admin() ) { ?>
-  		
-						<div id="site-wide-option" class="postbox">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Site Wide Options', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-	                        
-	                        <table id="issuem_multisite_settings" class="leaky-paywall-table">
-	                        	<tr>
-	                                <th rowspan="1"> <?php _e( 'Enable Settings Site Wide?', 'leaky-paywall' ); ?></th>
-	                                <td>
-	                                <td><input type="checkbox" id="site_wide_enabled" name="site_wide_enabled" <?php checked( $this->is_site_wide_enabled() ); ?> /></td>
-	                                </td>
-	                            </tr>
-	                        </table>
-	                                                                                                         
-	                        <p class="submit">
-	                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'leaky-paywall' ) ?>" />
-	                        </p>
-	                        
-	                        </div>
-	                        
-	                    </div>
-  		
-						<?php } ?>
-	                    
-	                    <div id="modules" class="postbox">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'General Settings', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-
-	                        	<?php if ( !isset( $settings['page_for_subscription'] ) || !$settings['page_for_subscription'] ) {
-	                        		?>
-	                        		<p>Need help getting started? <a target="_blank" href="https://zeen101.com/documentation/leaky-paywall-getting-started/">See our guide.</a></p>
-	                        		<?php 
-	                        	} ?>
-	                        
-	                        <table id="leaky_paywall_administrator_options" class="form-table">
-	                        
-	                        	<tr>
-	                                <th><?php _e( 'Page for Log In', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<?php echo wp_dropdown_pages( array( 'name' => 'page_for_login', 'echo' => 0, 'show_option_none' => __( '&mdash; Select &mdash;' ), 'option_none_value' => '0', 'selected' => $settings['page_for_login'] ) ); ?>
-	                                <p class="description"><?php printf( __( 'Add this shortcode to your Log In page: %s', 'leaky-paywall' ), '[leaky_paywall_login]' ); ?></p>
-	                                </td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Page for Subscribe Cards', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<?php echo wp_dropdown_pages( array( 'name' => 'page_for_subscription', 'echo' => 0, 'show_option_none' => __( '&mdash; Select &mdash;' ), 'option_none_value' => '0', 'selected' => $settings['page_for_subscription'] ) ); ?>
-	                                <p class="description"><?php printf( __( 'Add this shortcode to your Subscription page: %s', 'leaky-paywall' ), '[leaky_paywall_subscription]' ); ?></p>
-	                                </td>
-	                            </tr>
-
-	                            <tr>
-	                                <th><?php _e( 'Page for Register Form', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<?php echo wp_dropdown_pages( array( 'name' => 'page_for_register', 'echo' => 0, 'show_option_none' => __( '&mdash; Select &mdash;' ), 'option_none_value' => '0', 'selected' => $settings['page_for_register'] ) ); ?>
-	                                <p class="description"><?php printf( __( 'Add this shortcode to your register page: %s', 'leaky-paywall' ), '[leaky_paywall_register_form]' ); ?></p>
-	                                </td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Page for Profile', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<?php echo wp_dropdown_pages( array( 'name' => 'page_for_profile', 'echo' => 0, 'show_option_none' => __( '&mdash; Select &mdash;' ), 'option_none_value' => '0', 'selected' => $settings['page_for_profile'] ) ); ?>
-	                                <p class="description"><?php printf( __( 'Add this shortcode to your Profile page: %s. This page displays the account information for subscribers.', 'leaky-paywall' ), '[leaky_paywall_profile]' ); ?></p>
-	                                </td>
-	                            </tr>
-
-	                            <tr>
-	                                <th><?php _e( 'After Subscribe Page', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<?php echo wp_dropdown_pages( array( 'name' => 'page_for_after_subscribe', 'echo' => 0, 'show_option_none' => __( '&mdash; Select &mdash;' ), 'option_none_value' => '0', 'selected' => $settings['page_for_after_subscribe'] ) ); ?>
-	                                <p class="description"><?php _e( 'Page a subscriber is redirected to after they subscribe.', 'leaky-paywall' ); ?></p>
-	                                </td>
-	                            </tr>
-
-	                            <tr>
-	                                <th><?php _e( 'Custom Excerpt Length', 'leaky-paywall' ); ?></th>
-	                                <td>
-										<input type="number" id="custom_excerpt_length" class="small-text" name="custom_excerpt_length" value="<?php echo esc_attr( $settings['custom_excerpt_length'] ); ?>">
-	                                    <p class="description">
-	                                    	<?php _e( "Amount of content (in characters) to show before displaying the subscribe nag. If nothing is entered then the full excerpt is displayed.", 'leaky-paywall' ); ?>
-	                                    </p>	
-	                                </td>
-	                            </tr>
-	                           
-	                        	<tr>
-	                                <th><?php _e( 'Subscribe or Login Message', 'leaky-paywall' ); ?></th>
-	                                <td>
-	                    				<textarea id="subscribe_login_message" class="large-text" name="subscribe_login_message" cols="50" rows="3"><?php echo stripslashes( $settings['subscribe_login_message'] ); ?></textarea>
-	                                    <p class="description">
-	                                    <?php _e( "Available replacement variables: {{SUBSCRIBE_URL}}  {{LOGIN_URL}}", 'leaky-paywall' ); ?>
-	                                    </p>
-	                                </td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Upgrade Message', 'leaky-paywall' ); ?></th>
-	                                <td>
-	                    				<textarea id="subscribe_upgrade_message" class="large-text" name="subscribe_upgrade_message" cols="50" rows="3"><?php echo stripslashes( $settings['subscribe_upgrade_message'] ); ?></textarea>
-	                                    <p class="description">
-	                                    <?php _e( "Available replacement variables: {{SUBSCRIBE_URL}}", 'leaky-paywall' ); ?>
-	                                    </p>
-	                                </td>
-	                            </tr>
-	                        
-	                        	<tr>
-	                                <th><?php _e( 'CSS Style', 'leaky-paywall' ); ?></th>
-	                                <td>
-									<select id='css_style' name='css_style'>
-										<option value='default' <?php selected( 'default', $settings['css_style'] ); ?> ><?php _e( 'Default', 'leaky-paywall' ); ?></option>
-										<option value='none' <?php selected( 'none', $settings['css_style'] ); ?> ><?php _e( 'None', 'leaky-paywall' ); ?></option>
-									</select>
-	                                </td>
-	                            </tr>
-
-	                            <tr class="general-options">
-	                                <th><?php _e( 'User Account Deletion', 'leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="enable_user_delete_account" name="enable_user_delete_account" <?php checked( 'on', $settings['enable_user_delete_account'] ); ?> /> Allow users to delete their account from the My Profile page</td>
-	                            </tr>
-
-	                            <?php wp_nonce_field( 'issuem_leaky_general_options', 'issuem_leaky_general_options_nonce' ); ?>
-
-	                        </table>
-                                               
-	                        </div>
-	                        
-	                    </div>
-
-	                    <?php do_action('leaky_paywall_after_general_settings'); ?>
-
-	                    <?php do_action( 'leaky_paywall_settings_form', $settings ); // here for backwards compatibility ?>
-
-	                    <p class="submit">
-                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'leaky-paywall' ) ?>" />
-                        </p>
-
-	                    <?php endif; ?>
-
-	                    <?php if ( $current_tab == 'emails' ) : ?>
-
-	                    <?php do_action('leaky_paywall_before_email_settings'); ?>
-	                    
-	                    <div id="modules" class="postbox">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Email Settings', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-	                        
-	                        <table id="leaky_paywall_administrator_options" class="form-table">
-	                        
-	                        	<tr>
-	                                <th><?php _e( 'Site Name', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="site_name" class="regular-text" name="site_name" value="<?php echo htmlspecialchars( stripcslashes( $settings['site_name'] ) ); ?>" /></td>
-	                            </tr>
-	                        
-	                        	<tr>
-	                                <th><?php _e( 'From Name', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="from_name" class="regular-text" name="from_name" value="<?php echo htmlspecialchars( stripcslashes( $settings['from_name'] ) ); ?>" /></td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'From Email', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="from_email" class="regular-text" name="from_email" value="<?php echo htmlspecialchars( stripcslashes( $settings['from_email'] ) ); ?>" /></td>
-	                            </tr>
-
-
-	                            <tr>
-	                            	<th><?php _e( "Disable New User Notifications", 'leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="new_subscriber_admin_email" name="new_subscriber_admin_email" <?php checked( 'on', $settings['new_subscriber_admin_email'] ); ?> /> <?php _e( 'Disable the email sent to an admin when a new subscriber is added to Leaky Paywall', 'leaky-paywall' ); ?></td>
-	                            </tr>
-
-	                        </table>
-	                        
-	                        </div>
-	                        
-	                    </div>
-
-	                    <div id="modules" class="postbox">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'New Subscriber Email', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-
-	                        	<table id="leaky_paywall_new_subscriber_email_options" class="form-table">
-	                        		
-                        			 <tr>
-                        		    	<th><?php _e( "Disable New Subscriber Email", 'leaky-paywall' ); ?></th>
-                        		        <td><input type="checkbox" id="new_subscriber_email" name="new_subscriber_email" <?php checked( 'on', $settings['new_subscriber_email'] ); ?> /> Disable the new subscriber email sent to a subscriber</td>
-                        		    </tr>
-
-		                        	<tr>
-		                        	    <th><?php _e( 'Subject', 'leaky-paywall' ); ?></th>
-		                        	    <td><input type="text" id="new_email_subject" class="regular-text" name="new_email_subject" value="<?php echo htmlspecialchars( stripcslashes( $settings['new_email_subject'] ) ); ?>" />
-		                        	    	<p class="description"><?php _e( 'The subject line for the email sent to new subscribers.', 'leaky-paywall' ); ?></p>
-		                        	    </td>
-		                        	</tr>
-
-		                        	<tr>
-		                        	    <th><?php _e( 'Body', 'leaky-paywall' ); ?></th>
-		                        	    <td><textarea id="new_email_body" class="large-text" name="new_email_body" rows="10" cols="20"><?php echo htmlspecialchars( stripcslashes( $settings['new_email_body'] ) ); ?></textarea>
-		                        	    <p class="description"><?php _e( 'The email message that is sent to new subscribers.', 'leaky-paywall' ); ?></p>
-		                        	    <p class="description"><?php _e( 'Available template tags:', 'leaky-paywall' ); ?> <br>
-		                        	    %blogname%, %sitename%, %username%, %password%, %firstname%, %lastname%, %displayname%</p>
-		                        	    </td>
-		                        	</tr>
-
-	                        	</table>
-
-	                        </div>
-
-	                    </div>
-
-
-	                     <div id="modules" class="postbox">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Renewal Reminder Email', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-
-	                        	<table id="leaky_paywall_renewal_reminder_email_options" class="form-table">
-	                        	
-		                        	 <tr>
-		                            	<th><?php _e( "Disable Renewal Reminder Email", 'leaky-paywall' ); ?></th>
-		                                <td><input type="checkbox" id="renewal_reminder_email" name="renewal_reminder_email" <?php checked( 'on', $settings['renewal_reminder_email'] ); ?> /> Disable the renewal reminder email sent to a subscriber</td>
-		                            </tr>
-
-		                            <tr>
-		                                <th><?php _e( 'Subject', 'leaky-paywall' ); ?></th>
-		                                <td><input type="text" id="renewal_reminder_email_subject" class="regular-text" name="renewal_reminder_email_subject" value="<?php echo htmlspecialchars( stripcslashes( $settings['renewal_reminder_email_subject'] ) ); ?>" />
-		                                	
-		                                </td>
-		                            </tr>
-
-		                            <tr>
-		                                <th><?php _e( 'Body', 'leaky-paywall' ); ?></th>
-		                                <td><textarea id="renewal_reminder_email_body" class="large-text" name="renewal_reminder_email_body" rows="10" cols="20"><?php echo htmlspecialchars( stripcslashes( $settings['renewal_reminder_email_body'] ) ); ?></textarea>
-		                                <p class="description"><?php _e( 'The email message that is sent to remind subscribers to renew their subscription.', 'leaky-paywall' ); ?></p>
-		                                <p class="description"><?php _e( 'Available template tags:', 'leaky-paywall' ); ?> <br>
-		                                %blogname%, %sitename%, %username%, %password%, %firstname%, %lastname%, %displayname%</p>
-		                                </td>
-		                            </tr>
-
-		                            <tr>
-				                        <th><?php _e( 'When to Send Reminder', 'leaky-paywall' ); ?></th>
-				                        <td>
-				                        <input type="number" value="<?php echo $settings['renewal_reminder_days_before']; ?>" name="renewal_reminder_days_before" />
-				                        <p class="description"><?php _e( 'Days in advance of a subscriber\'s expiration date to remind them to renew.', 'leaky-paywall' ); ?></p>
-				                        </td>
-				                    </tr>
-
-	                        	</table>
-
-	                        </div>
-
-	                    </div>
-
-	                    <?php wp_nonce_field( 'issuem_leaky_email_options', 'issuem_leaky_email_options_nonce' ); ?>
-
-	                    <?php do_action('leaky_paywall_after_email_settings'); ?>
-
-	                    <p class="submit">
-                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'leaky-paywall' ) ?>" />
-                        </p>
-
-	                    <?php endif; ?>
-
-	                    <?php if ( $current_tab == 'payments' ) : ?>
-
-	                    <?php do_action('leaky_paywall_before_payments_settings'); ?>
-	                                        
-	                    <div id="modules" class="postbox leaky-paywall-gateway-settings">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Payment Gateway Settings', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-		                        
-		                    <table id="leaky_paywall_test_option" class="form-table">
-
-		                    	
-			                    
-	                            <tr class="gateway-options">
-	                            	<th><?php _e( "Test Mode", 'leaky-paywall' ); ?></th>
-	                                <td><p><input type="checkbox" id="test_mode" name="test_mode" <?php checked( 'on', $settings['test_mode'] ); ?> />
-	                                	<?php _e( 'Use the test gateway environment for transactions.', 'leaky-paywall' ); ?></p>
-	                                </td>
-	                            	
-	                            </tr>
-	                            
-		                    </table>
-		                        
-		                    <?php ob_start(); //Level 1 ?>
-	                        
-	                        <table id="leaky_paywall_gateway_options" class="form-table">
-				                        								
-	                        	<tr class="gateway-options">
-	                                <th><?php _e( 'Enabled Gateways', 'leaky-paywall' ); ?></th>
-									<td>
-	                                <?php 
-	                                	$gateways = leaky_paywall_get_payment_gateways();
-
-	                                	foreach( $gateways as $key => $value ) {
-	                                		?>
-											<p>
-												<input id="enable-<?php echo $key; ?>" type="checkbox" name="payment_gateway[]" value="<?php echo $key; ?>" <?php checked( in_array( $key, $settings['payment_gateway'] ) ); ?> /> <label for="enable-<?php echo $key; ?>"><?php _e( $value['admin_label'], 'leaky-paywall' ); ?></label>
-											</p>
-	                                		<?php 
-	                                	}
-	                                ?>
-	                               
-										
-	                                </td>
-	                            </tr>
-	                            
-	                        </table>
-	                        
-	                        <?php
-	                        if ( in_array( 'stripe', $settings['payment_gateway'] ) || in_array( 'stripe_checkout', $settings['payment_gateway']) ) {
-		                    ob_start(); //Level 2
-	                        ?>
-	                        
-	                        <table id="leaky_paywall_stripe_options" class="form-table">
-	                        
-		                        <tr><th colspan="2">
-		                        	<h3><?php _e( 'Stripe Settings', 'leaky-paywall' ); ?></h3>
-		                        	
-		                        	<?php if ( !isset( $settings['live_publishable_key'] ) || ! $settings['live_publishable_key'] ) {
-		                        		?>
-		                        		<p>Looking for your Stripe keys? <a target="_blank" href="https://dashboard.stripe.com/account/apikeys">Click here.</a></p>
-		                        		<?php 
-		                        	} ?>
-		                        	
-		                        </th></tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Live Secret Key', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="live_secret_key" class="regular-text" name="live_secret_key" value="<?php echo htmlspecialchars( stripcslashes( $settings['live_secret_key'] ) ); ?>" /></td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Live Publishable Key', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="live_publishable_key" class="regular-text" name="live_publishable_key" value="<?php echo htmlspecialchars( stripcslashes( $settings['live_publishable_key'] ) ); ?>" /></td>
-	                            </tr>
-	                            
-	                            <tr>
-	                            	<th><?php _e( 'Live Webhooks', 'leaky-paywall' ); ?></th>
-	                            	<td><p class="description"><?php echo esc_url( add_query_arg( 'listener', 'stripe', get_site_url() . '/' ) ); ?></p></td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Test Secret Key', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="test_secret_key" class="regular-text" name="test_secret_key" value="<?php echo htmlspecialchars( stripcslashes( $settings['test_secret_key'] ) ); ?>" /></td>
-	                            </tr>
-	                            
-	                        	<tr>
-	                                <th><?php _e( 'Test Publishable Key', 'leaky-paywall' ); ?></th>
-	                                <td><input type="text" id="test_publishable_key" class="regular-text" name="test_publishable_key" value="<?php echo htmlspecialchars( stripcslashes( $settings['test_publishable_key'] ) ); ?>" /></td>
-	                            </tr>
-	                            
-	                            <tr>
-	                            	<th><?php _e( 'Test Webhooks', 'leaky-paywall' ); ?></th>
-	                            	<td><p class="description"><?php echo esc_url( add_query_arg( 'listener', 'stripe', get_site_url() . '/' ) ); ?></p></td>
-	                            </tr>
-
-	           
-	                            
-
-	                            
-	                        </table>
-							<?php echo apply_filters( 'leaky_paywall_settings_page_stripe_payment_gateway_options', ob_get_clean() ); ?>
-		                    <?php } ?>
-		                    
-		                    <?php
-		                    if ( in_array( 'paypal_standard', $settings['payment_gateway'] ) || in_array( 'paypal-standard', $settings['payment_gateway'] ) ) { 
-		                    ?>
-		                                            
-		                        <table id="leaky_paywall_paypal_options" class="gateway-options form-table">
-		                        
-			                        <tr><th colspan="2"><h3><?php _e( 'PayPal Standard Settings', 'leaky-paywall' ); ?></h3></th></tr>
-		                        	
-		                        	<tr>
-		                                <th><?php _e( 'Paypal Button Location', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="checkbox" id="enable_paypal_on_registration" name="enable_paypal_on_registration" <?php checked( 'on', $settings['enable_paypal_on_registration'] ); ?> /> <?php _e( 'Display paypal option on the registration form instead of the pricing cards.', 'leaky-paywall' ); ?> 
-		                                </td>
-		                            </tr>
-
-		                        	<tr>
-		                                <th><?php _e( 'Merchant ID', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_live_email" class="regular-text" name="paypal_live_email" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_live_email'] ) ); ?>" />
-		                                	<p class="description"><?php _e( 'Use PayPal Email Address in lieu of Merchant ID', 'leaky-paywall' ); ?></p>
-		                                </td>
-		                            </tr>
-		                        
-		                        	<tr>
-		                                <th><?php _e( 'API Username', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_live_api_username" class="regular-text" name="paypal_live_api_username" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_live_api_username'] ) ); ?>" />
-		                                	<p class="description"><?php _e( 'At PayPal, see: Profile &rarr; My Selling Tools &rarr; API Access &rarr; Update &rarr; View API Signature (or Request API Credentials).', 'leaky-paywall' ); ?></p>
-		                                </td>
-		                            </tr>
-		                        
-		                        	<tr>
-		                                <th><?php _e( 'API Password', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_live_api_password" class="regular-text" name="paypal_live_api_password" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_live_api_password'] ) ); ?>" />
-		                                </td>
-		                            </tr>
-		                        
-		                        	<tr>
-		                                <th><?php _e( 'API Signature', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_live_api_secret" class="regular-text" name="paypal_live_api_secret" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_live_api_secret'] ) ); ?>" />
-		                                </td>
-		                            </tr>
-
-		                            <tr>
-		                                <th><?php _e( 'Image URL', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_image_url" class="regular-text" name="paypal_image_url" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_image_url'] ) ); ?>" />
-		                                	<p class="description"><?php _e( 'Enter the URL to a 150x50px image displayed as your logo in the upper left corner of the Paypal checkout pages.', 'leaky-paywall' ); ?></p>
-		                                </td>
-		                            </tr>
-		                            
-		                            <tr>
-		                            	<th><?php _e( 'Live IPN', 'leaky-paywall' ); ?></th>
-		                            	<td><p class="description"><?php echo esc_url( add_query_arg( 'listener', 'IPN', get_site_url() . '/' ) ); ?></p></td>
-		                            </tr>
-		                            
-		                        	<tr>
-		                                <th><?php _e( 'Sandbox Merchant ID', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_sand_email" class="regular-text" name="paypal_sand_email" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_sand_email'] ) ); ?>" />
-		                                	<p class="description"><?php _e( 'Use PayPal Sandbox Email Address in lieu of Merchant ID', 'leaky-paywall' ); ?></p>
-		                                </td>
-		                            </tr>
-		                            
-		                        	<tr>
-		                                <th><?php _e( 'Sandbox API Username', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_sand_api_username" class="regular-text" name="paypal_sand_api_username" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_sand_api_username'] ) ); ?>" />
-		                                	<p class="description"><?php _e( 'At PayPal, see: Profile &rarr; My Selling Tools &rarr; API Access &rarr; Update &rarr; View API Signature (or Request API Credentials).', 'leaky-paywall' ); ?></p>
-		                                </td>
-		                            </tr>
-		                            
-		                        	<tr>
-		                                <th><?php _e( 'Sandbox API Password', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_sand_api_password" class="regular-text" name="paypal_sand_api_password" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_sand_api_password'] ) ); ?>" />
-		                                </td>
-		                            </tr>
-		                            
-		                        	<tr>
-		                                <th><?php _e( 'Sandbox API Signature', 'leaky-paywall' ); ?></th>
-		                                <td>
-		                                	<input type="text" id="paypal_sand_api_secret" class="regular-text" name="paypal_sand_api_secret" value="<?php echo htmlspecialchars( stripcslashes( $settings['paypal_sand_api_secret'] ) ); ?>" />
-		                                </td>
-		                            </tr>
-		                            
-		                            <tr>
-		                            	<th><?php _e( 'Sandbox IPN', 'leaky-paywall' ); ?></th>
-		                            	<td><p class="description"><?php echo esc_url( add_query_arg( 'listener', 'IPN', get_site_url() . '/' ) ); ?></p></td>
-		                            </tr>
-		                            
-		                        </table>
-		
-		                    <?php } ?>
-	                        
-	                        <?php wp_nonce_field( 'issuem_leaky_general_options', 'issuem_leaky_general_options_nonce' ); ?>
-	                        
-	                        <?php $leaky_paywall_gateway_options = ob_get_clean(); ?>
-	                        <?php echo apply_filters( 'leaky_paywall_settings_page_gateway_options', $leaky_paywall_gateway_options ); ?>
-	                        
-	                        <?php do_action( 'leaky_paywall_after_enabled_gateways', $settings ); ?>
-
-	                        </div>
-	                        
-	                    </div>
-
-	                    <?php // currency options ?>
-
-	                    <div id="modules" class="postbox">
-            
-			                <div class="handlediv" title="Click to toggle"><br /></div>
-			                
-			                <h3 class="hndle"><span><?php _e( 'Currency Options', 'leaky-paywall' ); ?></span></h3>
-			                
-			                <div class="inside">
-			                
-			                <table id="leaky_paywall_currency_options" class="form-table">
-			                
-			                    <tr>
-			                        <th><?php _e( 'Currency', 'leaky-paywall' ); ?></th>
-			                        <td>
-			                        	<select id="leaky_paywall_currency" name="leaky_paywall_currency">
-				                        	<?php
-											$currencies = leaky_paywall_supported_currencies();
-											foreach ( $currencies as $key => $currency ) {
-				                        		echo '<option value="' . $key . '" ' . selected( $key, $settings['leaky_paywall_currency'], true ) . '>' . $currency['label'] . ' - ' . $currency['symbol'] . '</option>';
-											}
-				                        	?>
-			                        	</select>
-			                        	<p class="description"><?php _e( 'This controls which currency payment gateways will take payments in.', 'leaky-paywall' ); ?></p>
-			                        </td>
-			                    </tr>
-
-			                    <tr>
-			                        <th><?php _e( 'Currency Position', 'leaky-paywall' ); ?></th>
-			                        <td>
-			                        	<select id="leaky_paywall_currency_position" name="leaky_paywall_currency_position">
-
-			                        		<option value="left" <?php selected( 'left', $settings['leaky_paywall_currency_position'] ); ?>>Left ($99.99)</option>
-			                        		<option value="right" <?php selected( 'right', $settings['leaky_paywall_currency_position'] ); ?>>Right (99.99$)</option>
-			                        		<option value="left_space" <?php selected( 'left_space', $settings['leaky_paywall_currency_position'] ); ?>>Left with space ($ 99.99)</option>
-			                        		<option value="right_space" <?php selected( 'right_space', $settings['leaky_paywall_currency_position'] ); ?>>Right with space (99.99 $)</option>
-			                        	</select>
-			                        </td>
-			                    </tr>
-
-			                    <tr>
-			                        <th><?php _e( 'Thousand Separator', 'leaky-paywall' ); ?></th>
-			                        <td>
-			                        	<input type="text" class="small-text" id="leaky_paywall_thousand_separator" name="leaky_paywall_thousand_separator" value="<?php echo $settings['leaky_paywall_thousand_separator']; ?>">
-			                        </td>
-			                    </tr>
-
-			                    <tr>
-			                        <th><?php _e( 'Decimal Separator', 'leaky-paywall' ); ?></th>
-			                        <td>
-			                        	<input type="text" class="small-text" id="leaky_paywall_decimal_separator" name="leaky_paywall_decimal_separator" value="<?php echo $settings['leaky_paywall_decimal_separator']; ?>">
-			                        </td>
-			                    </tr>
-
-			                    <tr>
-			                        <th><?php _e( 'Number of Decimals', 'leaky-paywall' ); ?></th>
-			                        <td>
-			                        	<input type="number" class="small-text" id="leaky_paywall_decimal_number" name="leaky_paywall_decimal_number" value="<?php echo $settings['leaky_paywall_decimal_number']; ?>" min="0" step="1">
-			                        </td>
-			                    </tr>
-
-			                    <?php do_action( 'leaky_paywall_after_currency_settings', $settings ); ?>
-
-			                </table>
-
-			                </div>
-			                
-			            </div>
-
-			            <p class="submit">
-		                    <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'leaky-paywall' ) ?>" />
-		                </p>
-
-			            <?php do_action( 'leaky_paywall_after_payments_settings', $settings ); ?>
-
-	                    <?php endif; // payment tabs ?>
-
-
-	                    <?php if ( $current_tab == 'subscriptions' ) : ?>
-
-	                    <?php do_action('leaky_paywall_before_subscriptions_settings'); ?>
-	                    
-	                    <div id="modules" class="postbox leaky-paywall-restriction-settings">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Content Restriction', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div class="inside">
-	                        
-	                        <table id="leaky_paywall_default_restriction_options" class="form-table">
-	                        	     
-	                        	<tr class="restriction-options">
-	                                <th><?php _e( 'Limited Article Cookie Expiration', 'leaky-paywall' ); ?></th>
-	                                <td>
-	                                	<input type="text" id="cookie_expiration" class="small-text" name="cookie_expiration" value="<?php echo stripcslashes( $settings['cookie_expiration'] ); ?>" /> 
-	                                	<select id="cookie_expiration_interval" name="cookie_expiration_interval">
-	                                		<option value="hour" <?php selected( 'hour', $settings['cookie_expiration_interval'] ); ?>><?php _e( 'Hour(s)', 'leaky-paywall' ); ?></option>
-	                                		<option value="day" <?php selected( 'day', $settings['cookie_expiration_interval'] ); ?>><?php _e( 'Day(s)', 'leaky-paywall' ); ?></option>
-	                                		<option value="week" <?php selected( 'week', $settings['cookie_expiration_interval'] ); ?>><?php _e( 'Week(s)', 'leaky-paywall' ); ?></option>
-	                                		<option value="month" <?php selected( 'month', $settings['cookie_expiration_interval'] ); ?>><?php _e( 'Month(s)', 'leaky-paywall' ); ?></option>
-	                                		<option value="year" <?php selected( 'year', $settings['cookie_expiration_interval'] ); ?>><?php _e( 'Year(s)', 'leaky-paywall' ); ?></option>
-	                                	</select>
-	                                	<p class="description"><?php _e( 'Choose length of time when a visitor can once again read your articles/posts (up to the # of articles allowed).', 'leaky-paywall' ); ?></p>
-	                                </td>
-	                            </tr>
-	                            
-	                        	<tr class="restriction-options ">
-	                                <th><?php _e( 'Restrict PDF Downloads?', 'leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="restrict_pdf_downloads" name="restrict_pdf_downloads" <?php checked( 'on', $settings['restrict_pdf_downloads'] ); ?> /></td>
-	                            </tr>
-	                            
-	                        	<tr class="restriction-options">
-									<th>
-										<label for="restriction-post-type-' . $row_key . '"><?php _e( 'Restrictions', 'leaky-paywall' ); ?></label>
-									</th>
-									<td id="issuem-leaky-paywall-restriction-rows">
-		                        	<?php 
-		                        	$last_key = -1;
-		                        	if ( !empty( $settings['restrictions']['post_types'] ) ) {
-		                        	
-			                        	foreach( $settings['restrictions']['post_types'] as $key => $restriction ) {
-			                        	
-			                        		if ( !is_numeric( $key ) )
-				                        		continue;
-				                        		
-			                        		echo build_leaky_paywall_default_restriction_row( $restriction, $key );
-			                        		$last_key = $key;
-			                        		
-			                        	}
-			                        	
-		                        	}
-		                        	?>
-			                        </td>
-		                        </tr>
-	                    
-	                        	<tr class="restriction-options">
-									<th>&nbsp;</th>
-									<td>
-								        <script type="text/javascript" charset="utf-8">
-								            var leaky_paywall_restriction_row_key = <?php echo $last_key; ?>;
-								        </script>
-										<p class="description"><?php _e( 'By default all content is allowed.', 'leaky-paywall' ); ?></p>
-				                    	<p>
-				                       		<input class="button-secondary" id="add-restriction-row" class="add-new-issuem-leaky-paywall-restriction-row" type="submit" name="add_leaky_paywall_restriction_row" value="<?php _e( 'Add New Restricted Content', 'leaky-paywall' ); ?>" />
-				                    	</p>
-			                        </td>
-		                        </tr>
-
-		                        <tr class="restriction-options">
-	                                <th><?php _e( 'Combined Restrictions', 'leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="enable_combined_restrictions" name="enable_combined_restrictions" <?php checked( 'on', $settings['enable_combined_restrictions'] ); ?> /> <?php _e( 'Use a single value for total content allowed regardless of content type. This uses the content types from the restriction content setting above.', 'leaky-paywall' ); ?></td>
-	                            </tr>
-
-	                            <tr class="restriction-options">
-	                                <th><?php _e( 'Combined Restrictions Total Allowed', 'leaky-paywall' ); ?></th>
-	                                <td>
-	                                	<input type="text" id="combined_restrictions_total_allowed" class="small-text" name="combined_restrictions_total_allowed" value="<?php echo stripcslashes( $settings['combined_restrictions_total_allowed'] ); ?>" /> 
-	                                	<p class="description"><?php _e( 'If combined restrictions is enabled, the total amount of content items allowed before content is restricted.' ); ?></p>
-	                                </td>
-	                            </tr>
-
-		                        <tr class="restriction-options">
-	                                <th><?php _e( 'Alternative Restriction Handling', 'leaky-paywall' ); ?></th>
-	                                <td><input type="checkbox" id="enable_js_cookie_restrictions" name="enable_js_cookie_restrictions" <?php checked( 'on', $settings['enable_js_cookie_restrictions'] ); ?> /> <?php _e( 'Only enable this if your using a caching plugin or your host uses heavy caching and the paywall notice is not displaying on your site.' ); ?></td>
-	                            </tr>
-	                            
-	                        </table>
-	
-	                        </div>
-	                        
-	                    </div>
-	                                        
-	                    <div id="modules" class="postbox leaky-paywall-subscription-settings">
-	                    
-	                        <div class="handlediv" title="Click to toggle"><br /></div>
-	                        
-	                        <h3 class="hndle"><span><?php _e( 'Subscription Levels', 'leaky-paywall' ); ?></span></h3>
-	                        
-	                        <div id="leaky_paywall_subscription_level_options" class="inside">
-	                        
-	                        <table id="leaky_paywall_subscription_level_options_table" class="leaky-paywall-table subscription-options form-table">
-	
-								<tr><td id="issuem-leaky-paywall-subscription-level-rows" colspan="2">
-	                        	<?php 
-
-
-	                        	$last_key = -1;
-	                        	if ( !empty( $settings['levels'] ) ) {  	
-
-	                        		$deleted = array();
-
-		                        	foreach( $settings['levels'] as $key => $level ) {
-		                        		
-		                        		if ( !is_numeric( $key ) )
-			                        		continue;
-		                        		echo build_leaky_paywall_subscription_levels_row( $level, $key );
-		                        		$last_key = $key;
-
-		                        		if ( $level['deleted'] == 1 ) {
-		                        			$deleted[] = true;
-		                        		}
-		                        		
-		                        	} 
-
-		                        	// if we have levels but they have all been deleted, add one level 
-		                        	if ( count( $deleted ) == count( $settings['levels'] ) ) {
-		                        		
-		                        		// set the default key to one more than they last key value
-		                        		$default_key = count( $settings['levels'] );
-
-		                        		echo build_leaky_paywall_subscription_levels_row( '', $default_key );
-
-		                        	}
-		                        	
-	                        	} 	
-	                        	?>
-								</td></tr>
-
-	                        </table>
-	
-	                        <?php do_action( 'leaky_paywall_after_subscription_levels', $last_key ); ?>
-
-	                        <?php 
-	                        	if ( !is_plugin_active( 'leaky-paywall-multiple-levels/leaky-paywall-multiple-levels.php' ) ) {
-	                        		echo '<h4 class="description">Want more levels? Get our <a target="_blank" href="https://zeen101.com/downloads/leaky-paywall-multiple-levels/?utm_medium=plugin&utm_source=subscriptions_tab&utm_campaign=settings">multiple subscription levels</a> add-on.</h4>';
-	                        	}
-
-	                        	if ( !is_leaky_paywall_recurring() ) {
-	                        		echo '<h4 class="description">Want recurring payments? Get our <a target="_blank" href="https://zeen101.com/downloads/leaky-paywall-recurring-payments/?utm_medium=plugin&utm_source=subscriptions_tab&utm_campaign=settings">recurring payments</a> add-on.</h4>';
-	                        	}
-
-	                        ?>
-
-	                        </div>
-	                        
-	                    </div>
-	                   
-						<?php do_action('leaky_paywall_after_subscriptions_settings'); ?>
-
-						<p class="submit">
-                            <input class="button-primary" type="submit" name="update_leaky_paywall_settings" value="<?php _e( 'Save Settings', 'issuem-leaky-paywall' ) ?>" />
-                        </p>
-	                     
-
-	                    <?php endif; ?>
-
-	                    <?php if ( $current_tab == 'licenses' ) : ?>
-
-	                     	<?php do_action('leaky_paywall_before_licenses_settings'); ?>
-
-	                    	<h2><a target="_blank" href="https://zeen101.com/for-developers/leakypaywall/leaky-paywall-add-ons/?utm_source=plugin&utm_medium=license_tab&utm_content=link&utm_campaign=settings">Find out more about our add-ons</a></h2>
-							
-							<?php wp_nonce_field( 'verify', 'leaky_paywall_license_wpnonce' ); ?>
-							
-	                    	<?php do_action('leaky_paywall_after_licenses_settings'); ?>
-
-	                    <?php endif; ?>
-
-	                    <?php if ( $current_tab == 'help' ) : ?>
-
-	                     	<?php do_action('leaky_paywall_before_help_settings'); ?>
-
-	                     	<h2><?php _e( 'Getting Started', 'leaky-paywall' ); ?></h2>
-
-	                    	<p><a target="_blank" href="https://zeen101.com/documentation/leaky-paywall-getting-started/">Setting Up Leaky Paywall</a></p>
-
-	                    	<h2><?php _e( 'Support Documentation Articles' ); ?></h2>
-
-	                    	<p><a target="_blank" href="https://zeen101.com/documentation-category/leaky-paywall/">View All</a></p>
-							
-							<?php wp_nonce_field( 'verify', 'leaky_paywall_help_wpnonce' ); ?>
-							
-	                    	<?php do_action('leaky_paywall_after_help_settings'); ?>
-
-	                    <?php endif; ?>
-
-                    
-                </form>
-
-
-                
-            </div>
-
-            </div>
-
-            </div>
-             <div class="leaky-paywall-sidebar" style="float: right; width: 28%; margin-top: 110px;">
-				<a target="_blank" href="https://zeen101.com/anvil/?utm_medium=plugin&utm_source=sidebar&utm_campaign=settings"><img width="300" src="<?php echo plugin_dir_url( __FILE__ ); ?>images/anvil-sidebar.jpg" alt="Grow your publication into a digital profit engine"></a>
-             </div>
-			</div>
-			<?php
-			
-		}
-				
-		/**
-		 * Create and Display Leaky Paywall Subscribers page
-		 *
-		 * @since 1.0.0
-		 */
-		function subscribers_page() {
-			
-			global $blog_id;
-			$settings = get_leaky_paywall_settings();
-
-			if ( is_multisite_premium() && !is_main_site( $blog_id ) ) {
-				$site = '_' . $blog_id;
-			} else {
-				$site = '';
-			}
-			
-			$date_format = get_option( 'date_format' );
-			$jquery_date_format = leaky_paywall_jquery_datepicker_format( $date_format );
-			$headings = apply_filters( 'leaky_paywall_bulk_add_headings', array( 'username', 'email', 'price', 'expires', 'status', 'level-id', 'subscriber-id' ) );
-			
-			$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
-
-
-			$this->display_zeen101_dot_com_leaky_rss_item();
-
-		   
-			?>
-			<div class="wrap">
-			   
-				<div id="icon-users" class="icon32"><br/></div>
-				<h2><?php _e( 'Leaky Paywall Subscribers', 'issuem-leaky-paywall' ); ?></h2>
-                    
-                <?php
-                if ( !empty( $_POST['leaky_paywall_add_subscriber'] ) )  {
-                    if ( !wp_verify_nonce( $_POST['leaky_paywall_add_subscriber'], 'add_new_subscriber' ) ) {
-						echo '<div class="error settings-error" id="setting-error-invalid_nonce"><p><strong>' . __( 'Unable to verify security token. Subscriber not added. Please try again.', 'leaky-paywall' ) . '</strong></p></div>';
-
-					}  else {
-						// process form data
-						if ( !empty( $_POST['leaky-paywall-subscriber-email'] ) && is_email( trim( rawurldecode( $_POST['leaky-paywall-subscriber-email'] ) ) ) 
-							&& !empty( $_POST['leaky-paywall-subscriber-login'] ) ) {
-							
-							$login = trim( rawurldecode( $_POST['leaky-paywall-subscriber-login'] ) );
-							$email = trim( rawurldecode( $_POST['leaky-paywall-subscriber-email'] ) );
-							$payment_gateway = trim( rawurldecode( $_POST['leaky-paywall-subscriber-payment-gateway'] ) );
-							$subscriber_id = trim( rawurldecode( $_POST['leaky-paywall-subscriber-id'] ) );
-							if ( empty( $_POST['leaky-paywall-subscriber-expires'] ) )
-								$expires = 0;
-							else 
-								$expires = date( 'Y-m-d 23:59:59', strtotime( trim( urldecode( $_POST['leaky-paywall-subscriber-expires'] ) ) ) );
-							
-							$meta = array(
-								'level_id' 			=> $_POST['leaky-paywall-subscriber-level-id'],
-								'subscriber_id'		=> $subscriber_id,
-								'price' 			=> trim( $_POST['leaky-paywall-subscriber-price'] ),
-								'description' 		=> __( 'Manual Addition', 'issuem-leaky-paywall' ),
-								'expires' 			=> $expires,
-								'payment_gateway' 	=> $payment_gateway,
-								'payment_status' 	=> $_POST['leaky-paywall-subscriber-status'],
-								'interval' 			=> 0,
-								'plan'				=> '',
-								'site'				=> $site,
-							);
-							
-							$user_id = leaky_paywall_new_subscriber( NULL, $email, $subscriber_id, $meta, $login );
-							
-							do_action( 'add_leaky_paywall_subscriber', $user_id );
-							
-						} else {
-						
-							echo '<div class="error settings-error" id="setting-error-missing_email"><p><strong>' . __( 'You must include a valid email address.', 'leaky-paywall' ) . '</strong></p></div>';
-							
-						}
-					
-					}
-                } else if ( !empty( $_POST['leaky_paywall_edit_subscriber'] ) )  {
-                    if ( !wp_verify_nonce( $_POST['leaky_paywall_edit_subscriber'], 'edit_subscriber' ) ) {
-						echo '<div class="error settings-error" id="setting-error-invalid_nonce"><p><strong>' . __( 'Unable to verify security token. Subscriber not added. Please try again.', 'leaky-paywall' ) . '</strong></p></div>';
-
-					}  else {
-						// process form data
-						if ( !empty( $_POST['leaky-paywall-subscriber-email'] ) && is_email( trim( rawurldecode( $_POST['leaky-paywall-subscriber-email'] ) ) )
-							&& !empty( $_POST['leaky-paywall-subscriber-original-email'] ) && is_email( trim( rawurldecode( $_POST['leaky-paywall-subscriber-original-email'] ) ) ) 
-							&& !empty( $_POST['leaky-paywall-subscriber-login'] ) && !empty( $_POST['leaky-paywall-subscriber-original-login'] ) ) {
-							
-							$orig_login = trim( rawurldecode( $_POST['leaky-paywall-subscriber-original-login'] ) );
-							$orig_email = trim( rawurldecode( $_POST['leaky-paywall-subscriber-original-email'] ) );
-							$user = get_user_by( 'email', $orig_email );
-							
-							if ( !empty( $user ) ) {
-								$new_login = trim( rawurldecode( $_POST['leaky-paywall-subscriber-login'] ) );
-								$new_email = trim( rawurldecode( $_POST['leaky-paywall-subscriber-email'] ) );
-								$price = trim( $_POST['leaky-paywall-subscriber-price'] );
-								$status = $_POST['leaky-paywall-subscriber-status'];
-								$payment_gateway = trim( rawurldecode( $_POST['leaky-paywall-subscriber-payment-gateway'] ) );
-								$subscriber_id = trim( rawurldecode( $_POST['leaky-paywall-subscriber-id'] ) );
-								
-								if ( empty( $_POST['leaky-paywall-subscriber-expires'] ) )
-									$expires = 0;
-								else 
-									$expires = date( 'Y-m-d 23:59:59', strtotime( trim( urldecode( $_POST['leaky-paywall-subscriber-expires'] ) ) ) );
-									
-								if ( $price !== get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, true ) )
-									update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, $price );
-								if ( $expires !== get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, true ) )
-									update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, $expires );
-								if ( $status !== get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, true ) )
-									update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, $status );
-								if ( $payment_gateway !== get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, true ) )
-									update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, $payment_gateway );
-								if ( $subscriber_id !== get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, true ) )
-									update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, $subscriber_id );
-								
-								if ( $orig_email !== $new_email ) {
-									$args = array( 'ID' => $user->ID );
-									$args['user_email'] = ( $orig_email === $new_email ) ? $orig_email : $new_email;
-									
-									$user_id = wp_update_user( $args );
-								}
-								
-								if ( $orig_login !== $new_login ) {
-									global $wpdb;
-									$wpdb->update( $wpdb->users,
-										array( 'user_login' => $new_login ), 
-										array( 'ID' => $user->ID ),
-										array( '%s' ), 
-										array( '%d' )
-									);
-									clean_user_cache( $user->ID );
-								}
-								
-								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_level_id' . $site, $_POST['leaky-paywall-subscriber-level-id'] );
-								
-								do_action( 'update_leaky_paywall_subscriber', $user->ID );
-							}
-							
-						} else {
-						
-							echo '<div class="error settings-error" id="setting-error-missing_email"><p><strong>' . __( 'You must include a valid email address.', 'leaky-paywall' ) . '</strong></p></div>';
-							
-						}
-					
-					}
-
-                }
-
-				//Create an instance of our package class...
-				$subscriber_table = new Leaky_Paywall_Subscriber_List_Table();
-				$pagenum = $subscriber_table->get_pagenum();
-				//Fetch, prepare, sort, and filter our data...
-				$subscriber_table->prepare_items();
-                $total_pages = $subscriber_table->get_pagination_arg( 'total_pages' );
-		        if ( $pagenum > $total_pages && $total_pages > 0 ) {
-	                wp_redirect( esc_url_raw( add_query_arg( 'paged', $total_pages ) ) );
-	                exit;
-		        }
-		        
-                ?>
-			   
-				<div id="leaky-paywall-subscriber-add-edit">
-                	<?php 
-                	$email = !empty( $_GET['edit'] ) ? trim( rawurldecode( $_GET['edit'] ) ) : '';
-            		$user = get_user_by( 'email', $email );
-
-                	if ( !empty( $email ) && !empty( $user ) ) {
-                	
-                		$login = $user->user_login;
-                		
-                		$subscriber_id = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, true );
-                		$subscriber_level_id = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_level_id' . $site, true );
-                		$payment_status = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, true );
-                		$payment_gateway = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, true );
-                		$price = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, true );
-                		$expires = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, true );
-						if ( '0000-00-00 00:00:00' === $expires )
-							$expires = '';
-						else
-							$expires = mysql2date( $date_format, $expires );
-						
-						?>
-	                    <form id="leaky-paywall-susbcriber-edit" name="leaky-paywall-subscriber-edit" method="post">
-	                    	<div style="display: table">
-	                    	<p><label for="leaky-paywall-subscriber-login" style="display:table-cell"><?php _e( 'Username (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-login" class="regular-text" type="text" value="<?php echo $login; ?>" name="leaky-paywall-subscriber-login" /></p><input id="leaky-paywall-subscriber-original-login" type="hidden" value="<?php echo $login; ?>" name="leaky-paywall-subscriber-original-login" /></p>
-	                    	<p><label for="leaky-paywall-subscriber-email" style="display:table-cell"><?php _e( 'Email Address (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-email" class="regular-text" type="text" value="<?php echo $email; ?>" placeholder="support@zeen101.com" name="leaky-paywall-subscriber-email" /></p><input id="leaky-paywall-subscriber-original-email" type="hidden" value="<?php echo $email; ?>" name="leaky-paywall-subscriber-original-email" /></p>
-	                    	<p><label for="leaky-paywall-subscriber-price" style="display:table-cell"><?php _e( 'Price Paid', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-price" class="regular-text" type="text" value="<?php echo $price; ?>"  placeholder="0.00" name="leaky-paywall-subscriber-price" /></p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-expires" style="display:table-cell"><?php _e( 'Expires', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-expires" class="regular-text datepicker" type="text" value="<?php echo $expires; ?>" placeholder="<?php echo date_i18n( $date_format, time() ); ?>"name="leaky-paywall-subscriber-expires"  />
-	                        <input type="hidden" name="date_format" value="<?php echo $jquery_date_format; ?>" />
-	                        </p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-level-id" style="display:table-cell"><?php _e( 'Subscription Level', 'leaky-paywall' ); ?></label>
-	                        <select name="leaky-paywall-subscriber-level-id">
-	                        <?php
-	                        foreach( $settings['levels'] as $key => $level ) {
-		                        echo '<option value="' . $key .'" ' . selected( $key, $subscriber_level_id, true ) . '>' . stripslashes( $level['label'] ) . '</option>';
-	                        }
-	                        ?>
-	                        </select>
-	                        </p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-status" style="display:table-cell"><?php _e( 'Status', 'leaky-paywall' ); ?></label>
-	                        <select name="leaky-paywall-subscriber-status">
-	                            <option value="active" <?php selected( 'active', $payment_status ); ?>><?php _e( 'Active', 'leaky-paywall' ); ?></option>
-	                            <option value="canceled" <?php selected( 'canceled', $payment_status ); ?>><?php _e( 'Canceled', 'leaky-paywall' ); ?></option>
-	                            <option value="deactivated" <?php selected( 'deactivated', $payment_status ); ?>><?php _e( 'Deactivated', 'leaky-paywall' ); ?></option>
-	                        </select>
-	                        </p>
-	                        <p>
-	                        <label for="leaky-paywall-subscriber-payment-gateway" style="display:table-cell"><?php _e( 'Payment Method', 'leaky-paywall' ); ?></label>
-	                        <?php $payment_gateways = leaky_paywall_payment_gateways(); ?>
-	                        <select name="leaky-paywall-subscriber-payment-gateway">
-		                        <?php foreach( $payment_gateways as $key => $gateway ) {
-	                            	echo '<option value="' . $key . '" ' . selected( $key, $payment_gateway, false ) . '>' . $gateway . '</option>';
-		                        }
-								echo apply_filters( 'leaky_paywall_subscriber_payment_gateway_select_option', '' );
-								?>
-	                        </select>
-	                        </p>
-	                    	<p>
-		                        <label for="leaky-paywall-subscriber-id" style="display:table-cell"><?php _e( 'Subscriber ID', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-id" class="regular-text" type="text" value="<?php echo $subscriber_id; ?>" name="leaky-paywall-subscriber-id"  />
-	                        </p>
-	                        <?php do_action( 'update_leaky_paywall_subscriber_form', $user->ID ); ?>
-	                        </div>
-	                        <?php submit_button( 'Update Subscriber' ); ?>
-	                        <p>
-	                        <a href="<?php echo esc_url( remove_query_arg( 'edit' ) ); ?>"><?php _e( 'Cancel', 'leaky-paywall' ); ?></a>
-	                        </p>
-	                        <?php wp_nonce_field( 'edit_subscriber', 'leaky_paywall_edit_subscriber' ); ?>
-						</form>
-                    <?php } else { ?>
-	                    <form id="leaky-paywall-susbcriber-add" name="leaky-paywall-subscriber-add" method="post">
-	                    	<div style="display: table">
-	                    	<p><label for="leaky-paywall-subscriber-login" style="display:table-cell"><?php _e( 'Username (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-login" class="regular-text" type="text" value="" name="leaky-paywall-subscriber-login" /></p>
-	                    	<p><label for="leaky-paywall-subscriber-email" style="display:table-cell"><?php _e( 'Email Address (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-email" class="regular-text" type="text" value="" placeholder="support@zeen101.com" name="leaky-paywall-subscriber-email" /></p>
-	                    	<p><label for="leaky-paywall-subscriber-price" style="display:table-cell"><?php _e( 'Price Paid', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-price" class="regular-text" type="text" value=""  placeholder="0.00" name="leaky-paywall-subscriber-price" /></p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-expires" style="display:table-cell"><?php _e( 'Expires', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-expires" class="regular-text datepicker" type="text" value="" placeholder="<?php echo date_i18n( $date_format, time() ); ?>"name="leaky-paywall-subscriber-expires"  />
-	                        <input type="hidden" name="date_format" value="<?php echo $jquery_date_format; ?>" />
-	                        </p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-level-id" style="display:table-cell"><?php _e( 'Subscription Level', 'leaky-paywall' ); ?></label>
-	                        <select name="leaky-paywall-subscriber-level-id">
-	                        <?php
-	                        foreach( $settings['levels'] as $key => $level ) {
-		                        echo '<option value="' . $key .'">' . stripslashes( $level['label'] ) . '</option>';
-	                        }
-	                        ?>
-	                        </select>
-	                        </p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-status" style="display:table-cell"><?php _e( 'Status', 'leaky-paywall' ); ?></label>
-	                        <select name="leaky-paywall-subscriber-status">
-	                            <option value="active"><?php _e( 'Active', 'leaky-paywall' ); ?></option>
-	                            <option value="canceled"><?php _e( 'Canceled', 'leaky-paywall' ); ?></option>
-	                            <option value="deactivated"><?php _e( 'Deactivated', 'leaky-paywall' ); ?></option>
-	                        </select>
-	                        </p>
-	                    	<p>
-	                        <label for="leaky-paywall-subscriber-payment-gateway" style="display:table-cell"><?php _e( 'Payment Method', 'leaky-paywall' ); ?></label>
-	                        <?php $payment_gateways = leaky_paywall_payment_gateways(); ?>
-	                        <select name="leaky-paywall-subscriber-payment-gateway">
-		                        <?php foreach( $payment_gateways as $key => $gateway ) {
-	                            	echo '<option value="' . $key . '">' . $gateway . '</option>';
-		                        }
-								echo apply_filters( 'leaky_paywall_subscriber_payment_gateway_select_option', '' );
-								?>
-	                        </select>
-	                        </p>
-	                    	<p>
-		                        <label for="leaky-paywall-subscriber-id" style="display:table-cell"><?php _e( 'Subscriber ID', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-id" class="regular-text" type="text" value="" name="leaky-paywall-subscriber-id"  />
-	                        </p>
-	                        <?php do_action( 'add_leaky_paywall_subscriber_form' ); ?>
-	                        </div>
-	                        <?php submit_button( 'Add New Subscriber' ); ?>
-	                        <?php wp_nonce_field( 'add_new_subscriber', 'leaky_paywall_add_subscriber' ); ?>
-	                    </form>
-
-	                    <?php do_action( 'leaky_paywall_after_new_subscriber_form' ); ?>
-	                   
-                    <?php } ?>
-					<br class="clear">
-				</div>
-			   
-				<!-- Forms are NOT created automatically, so you need to wrap the table in one to use features like bulk actions -->
-				<form id="leaky-paywall-subscribers" method="get">
-					<!-- For plugins, we also need to ensure that the form posts back to our current page -->
-					<input type="hidden" name="page" value="<?php echo $_REQUEST['page'] ?>" />
-					<!-- Now we can render the completed list table -->
-					<div class="tablenav top">
-						<?php $subscriber_table->user_views(); ?>
-						<?php $subscriber_table->search_box( __( 'Search Subscribers' ), 'leaky-paywall' ); ?>
-					</div>
-					<?php $subscriber_table->display(); ?>
-				</form>
-			   
-			</div>
-			<?php
-			
-		}
-
-		/**
-		 * Outputs the Leaky Paywall Add Ons page
-		 *
-		 * @since 3.1.3
-		 */
-		function addons_page() {
-			
-			// Display HTML
-			?>
-			<div class="wrap">
-        	
-        	<div style="max-width: 1035px; margin-bottom: 20px; overflow: hidden;">
-	        	<div style="float: left;">
-	                <h2 style='margin-bottom: 10px;' ><?php _e( 'Leaky Paywall Add-Ons', 'leaky-paywall' ); ?></h2>
-	                <p><?php _e( 'The following are available add-ons to extend Leaky Paywall functionality.', 'leaky-paywall' ); ?></p>
-				</div>
-
-				<div style="float: right; margin-top: 20px;">	
-					<div class="leaky-publisher-bundle">
-						<a target="_blank" href="https://zeen101.com/downloads/publisher-bundle/?utm_source=Leaky%20Addons%20dashboard&utm_medium=banner&utm_campaign=Publisher%20bundle%20banner%20addons%20leaky"><img width="500" src="https://zeen101.com/wp-content/uploads/edd/2016/03/publisher-bundle.jpg" alt="publisher-bundle"></a>
-					</div>
-				</div>
-			</div>
-			
-			<p>
-					<a target="_blank" class="button-primary" href="https://zeen101.com/leakypaywall/leaky-paywall-add-ons/?utm_source=Leaky%20dashboard%20addons&utm_medium=Button&utm_content=Button&utm_campaign=Leaky%20Addons%20dashboard%20Browse%20addons%20button">Browse all add-ons for Leaky Paywall</a>
-             	</p>
-
-                <table id="leaky-paywall-addons" cellpadding="0" cellspacing="0">
-                	<tbody>
-	                    <tr>
-
-	                    	 <td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<a target="_blank" href="https://zeen101.com/downloads/leaky-paywall-mailchimp/?ref=leaky_paywall_addons"><img src="https://zeen101.com/wp-content/uploads/2015/11/leaky-paywall-mailchimp-addon.jpg" alt="Leaky Paywall MailChimp"></a>
-									<h3>Leaky Paywall - MailChimp</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/downloads/leaky-paywall-mailchimp/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>Automatically add new Leaky Paywall subscribers to your MailChimp lists.</p>
-	                            </div>
-	                        </td>
-
-	                        <td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<a target="_blank" href="https://zeen101.com/downloads/leaky-paywall-coupons/?ref=leaky_paywall_addons"><img src="https://zeen101.com/wp-content/uploads/2015/11/leaky-paywall-coupons.jpg" alt="Leaky Paywall Coupons"></a>
-									<h3>Leaky Paywall – Coupons</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/downloads/leaky-paywall-coupons/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>Create unlimited coupon codes. Assign them to individual subscription levels and more.</p>
-	                            </div>
-	                        </td>
-
-	                        <td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<a target="_blank" href="https://zeen101.com/downloads/gift-subscriptions/?ref=leaky_paywall_addons"><img src="https://zeen101.com/wp-content/uploads/2015/11/leaky-paywall-gift-subscriptions.jpg" alt="Leaky Paywall Gift Subscriptions"></a>
-									<h3>Leaky Paywall - Gift Subscriptions</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/downloads/gift-subscriptions/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>Generate more subscriptions to your publication by letting friends and family buy gift subscriptions!</p>
-	                            </div>
-	                        </td>
-	                    
-	                       
-	                        
-	                    </tr>
-
-	                    <tr>
-
-	                    	<td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<a target="_blank" href="https://zeen101.com/downloads/reporting-tool-free/?ref=leaky_paywall_addons"><img src="https://zeen101.com/wp-content/uploads/2015/11/leaky-paywall-reporting.jpg" alt="Leaky Paywall Reporting Tool"></a>
-									<h3>Leaky Paywall - Reporting Tool</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/downloads/reporting-tool-free/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>Filter and download (CSV) the subscriber info you need to analyze your subscriptions.</p>
-	                            </div>
-	                        </td>
-
-	                        <td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<img src="https://zeen101.com/wp-content/uploads/2015/12/leaky-paywall-multiple-levels.jpg" alt="Ad Dropper">
-									<h3>Leaky Paywall - Multiple Levels</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/downloads/leaky-paywall-multiple-levels/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>Give your readers different subscription options by creating an unlimited number of subscriber levels.</p>
-	                            </div>
-	                        </td>
-
-	                    	<td class="available-addon">
-	                        	<div class="available-addon-inner">
-									<img src="https://zeen101.com/wp-content/uploads/2015/03/unipress.jpg" alt="UniPress">
-									<h3>UniPress</h3>
-									<a class="button" target="_blank" href="https://zeen101.com/unipress/?ref=leaky_paywall_addons">Get this Add-on</a>
-									<p>UniPress is the first WordPress-to-App publishing framework. It is now simple, quick, and affordable to offer your publication as an app.</p>
-	                            </div>
-	                        </td>
-   
-	                    </tr>
-                    </tbody>
-                </table>
-
-            </div>
-
-			<?php
-			
-		}
-		
-		function update_page() {
-			// Display HTML form for the options below
-			?>
-			<div class=wrap>
-            <div style="width:70%;" class="postbox-container">
-            <div class="metabox-holder">	
-            <div class="meta-box-sortables ui-sortable">
-            
-                <form id="issuem" method="post" action="">
-            
-                    <h2 style='margin-bottom: 10px;' ><?php _e( "Leaky Paywall Updater", 'issuem-leaky-paywall' ); ?></h2>
-                    
-					<?php
-					
-					$manual_update_version = get_option( 'leaky_paywall_manual_update_version' );
-					$manual_update_version = '1.2.0'; //CHANGEME
-										
-					if ( version_compare( $manual_update_version, '2.0.0', '<' ) )
-						$this->update_2_0_0();
-									
-					?>
-                                        
-					<?php wp_nonce_field( 'leaky_paywall_update', 'leaky_paywall_update_nonce' ); ?>
-					
-                    <?php do_action( 'leaky_paywall_update_form' ); ?>
-                    
-                </form>
-                
-            </div>
-            </div>
-            </div>
-			</div>
-			<?php
-		}
-		
-		/**
-		 * Upgrade function, tests for upgrade version changes and performs necessary actions
-		 *
-		 * @since 1.0.0
-		 */
-		function upgrade() {
-			
-			$settings = $this->get_settings();
-			
-			if ( isset( $settings['version'] ) )
-				$old_version = $settings['version'];
-			else
-				$old_version = 0;
-				
-			/* Table Version Changes */
-			if ( isset( $settings['db_version'] ) )
-				$old_db_version = $settings['db_version'];
-			else
-				$old_db_version = 0;
-				
-			if ( 0 !== $old_version && version_compare( $old_version, '2.0.2', '<' ) )
-				$this->update_2_0_2();
-
-			if ( !isset( $settings['version'] ) ) {
-				$settings['post_4106'] = true;
-			}
-						
-			$settings['version'] = LEAKY_PAYWALL_VERSION;
-			$settings['db_version'] = LEAKY_PAYWALL_DB_VERSION;
-			
-			$this->update_settings( $settings );
-			
-		}
-				
-		function update_2_0_0() {
-			global $wpdb;
-						
-			echo '<h3>' . __( 'Version 2.0.0 Update Process', 'issuem-leaky-paywall' ) . '</h1>';
-			echo '<p>' . __( 'We have decided to use the WordPress Users table to instead of maintaining our own subscribers table. This process will copy all existing leaky paywall subscriber data to individual WordPress users.', 'issuem-leaky-paywall' ) . '</p>';
-			
-            $n = ( isset($_GET['n']) ) ? intval($_GET['n']) : 0;
-
-			$sql = "SELECT lps.* FROM " . $wpdb->prefix . "leaky_paywall_subscribers as lps LIMIT " . $n . ", 5";
-
-            $subscribers = $wpdb->get_results( $sql );
-            
-            echo "<ul>";
-            foreach ( (array) $subscribers as $subscriber ) {
-                echo '<li>' . sprintf( __( 'Copying user data for %s (%s mode user)...', 'issuem-leaky-paywall' ), $subscriber->email, $subscriber->mode );
-                
-                if ( $user = get_user_by( 'email', $subscriber->email ) ) { 
-                	//the user already exists
-                	//grab the ID for later
-                    $user_id = $user->ID;
-                } else {
-                    //the user doesn't already exist
-                    //create a new user with their email address as their username
-                    //grab the ID for later
-                    $parts = explode( '@', $subscriber->email );
-                    $userdata = array(
-					    'user_login' => $parts[0],
-					    'user_email' => $subscriber->email,
-					    'user_pass'  => wp_generate_password(),
-					);
-					$user_id = wp_insert_user( $userdata ) ;
-                }
-                
-                if ( !empty( $user_id ) ) {
-                
-	                //now we want to set the Leaky Paywall subscriber meta
-	                $meta = array(
-	                	'level_id'			=> 0,
-	                	'subscriber_id' 	=> $subscriber->subscriber_id,
-	                	'price' 			=> $subscriber->price,
-	                	'description' 		=> $subscriber->description,
-	                	'plan' 				=> $subscriber->plan,
-	                	'created' 			=> $subscriber->created,
-	                	'expires' 			=> $subscriber->expires,
-	                	'payment_gateway' 	=> $subscriber->payment_gateway,
-	                	'payment_status' 	=> $subscriber->payment_status,
-	                );
-	                
-	                foreach( $meta as $key => $value ) {
-		
-						update_user_meta( $user_id, '_issuem_leaky_paywall_' . $subscriber->mode . '_' . $key, $value );
-						
-					}
-	                
-	                echo __( 'completed.', 'issuem-leaky-paywall' );
-                } else {
-	                echo __( 'skipping.', 'issuem-leaky-paywall' );
-                }
-                
-                echo '</li>';
-                
-            }
-            echo "</ul>";
-            
-            if ( empty( $subscribers ) || 5 > count( $subscribers ) ) {
-            
-                echo '<p>' . __( 'Finished Migrating Subscribers!', 'issuem-leaky-paywall' ) . '</p>';
-                echo '<p>' . __( 'Updating Settings...', 'issuem-leaky-paywall' ) . '</p>';
-                
-                $settings = $this->get_settings();
-                
-                if ( !is_array( $settings['payment_gateway'] ) )
-                	$settings['payment_gateway'] = array( $settings['payment_gateway'] );
-				
-				if ( !empty( $settings['post_types'] ) ) {
-					foreach ( $settings['post_types'] as $post_type ) {
-						
-						$restriction[] = array(
-							'post_type' 	=> $post_type,
-							'allowed_value' => $settings['free_articles'],
-						);
-						
-					}
-				}
-                $settings['restrictions']['post_types'] = $restriction;
-
-				if ( !empty( $settings['post_types'] ) ) {
-					foreach ( $settings['post_types'] as $post_type ) {
-						
-						$allow_post_types[] = array(
-							'post_type' 	=> $post_type,
-							'allowed'		=> 'unlimited',
-							'allowed_value' => -1,
-						);
-						
-					}
-				} else {
-					$allow_post_types = array();
-				}
-				
-				$settings['levels'] = array(
-					'0' => array(
-						'label' 					=> $settings['charge_description'],
-						'price' 					=> $settings['price'],
-						'recurring' 				=> $settings['recurring'],
-						'subscription_length_type' 	=> empty( $settings['interval_count'] ) ? 'unlimited' : 'limited',
-						'interval_count' 			=> $settings['interval_count'],
-						'interval' 					=> $settings['interval'],
-						'plan_id' 					=> $settings['plan_id'],
-						'post_types' 				=> $allow_post_types,
-					)
-				);
-                
-				$this->update_settings( $settings );
-
-                echo '<p>' . __( 'All Done!', 'issuem-leaky-paywall' ) . '</p>';
-				update_option( 'leaky_paywall_manual_update_version', '2.0.0' );
-                return;
-                
-            } else {
-	            
-	            ?><p><?php _e( 'If your browser doesn&#8217;t start loading the next page automatically, click this link:' ); ?> <a class="button" href="admin.php?page=leaky-paywall-update&amp;n=<?php echo ($n + 5) ?>"><?php _e( 'Next Subscribers', 'issuem-leaky-paywall' ); ?></a></p>
-	            <script type='text/javascript'>
-	            <!--
-	            function nextpage() {
-	                location.href = "admin.php?page=leaky-paywall-update&n=<?php echo ($n + 5) ?>";
-	            }
-	            setTimeout( "nextpage()", 250 );
-	            //-->
-	            </script><?php
-	            
-            }
-
-		}
-		
-		function update_2_0_2() {
-			$settings = $this->get_settings();
-			$settings['login_method'] = 'passwordless';
-			$this->update_settings( $settings );	
-			$settings = $this->get_settings();
-		}
-		
-		function update_notices() {
-		
-			global $hook_suffix;
-			
-			$settings = $this->get_settings();
-			
-			if ( isset( $settings['version'] ) )
-				$old_version = $settings['version'];
-			else
-				$old_version = 0;
-				
-			if ( empty( $old_version ) ) { //new installs shouldn't see this notice
-				if ( current_user_can( 'manage_options' ) ) {
-					if ( 'admin_page_leaky-paywall-update' !== $hook_suffix && 'leaky-paywall_page_leaky-paywall-update' !== $hook_suffix ) {
-										
-						$manual_update_version = get_option( 'leaky_paywall_manual_update_version' );
-											
-						if ( version_compare( $manual_update_version, '2.0.0', '<' ) ) {
-							?>
-							<div id="leaky-paywall-2-0-0-update-nag" class="update-nag">
-								<?php
-								$update_link = esc_url( add_query_arg( array( 'page' => 'leaky-paywall-update' ), admin_url( 'admin.php' ) ) );
-								printf( __( 'You must update the Leaky Paywall Database to version 2 to continue using this plugin... %s', 'issuem-leaky-paywall' ), '<a class="btn" href="' . $update_link . '">' . __( 'Update Now', 'issuem-leaky-paywall' ) . '</a>' );
-								?>
-							</div>
-							<?php
-						}
-					}
-				}
-			}
-		}
-		
-		function paypal_standard_secure_notice() {
-			if ( current_user_can( 'manage_options' ) ) {
-				?>
-				<div id="missing-paypal-settings" class="update-nag">
-					<?php
-					$settings_link = esc_url( add_query_arg( array( 'page' => 'issuem-leaky-paywall', 'tab' => 'payments' ), admin_url( 'admin.php' ) ) );
-					printf( __( 'You must complete your PayPal setup to continue using the Leaky Paywall Plugin. %s.', 'leaky-paywall' ), '<a class="btn" href="' . $settings_link . '">' . __( 'Complete Your Setup Now', 'leaky-paywall' ) . '</a>' );
-					?>
-				</div>
-				<?php
-			}
-		}
-		
-		/**
-		 * Displays latest RSS item from Zeen101.com on Subscriber page
-		 *
-		 * @since 1.0.0
-		 *
-		 * @param string $views
-		 */
-		function display_zeen101_dot_com_leaky_rss_item() {
-	
-			$current_user = wp_get_current_user();
-	
-			$hide = get_user_meta( $current_user->ID, 'leaky_paywall_rss_item_notice_link', true );
-	
-			if ( $hide == 1 ) {
-				return;
-			} 
-	
-			if ( $last_rss_item = get_option( 'last_zeen101_dot_com_leaky_rss_item', true ) ) {
-				
-				echo '<div class="notice notice-success">';
-				echo $last_rss_item;
-				echo '<p><a href="#" class="lp-notice-link" data-notice="rss_item" data-type="dismiss">' . __( 'Dismiss', 'leaky-paywall' ) . '</a></p>';
-				echo '</div>';
-				
-			}
-			
-		}
-
-		/**
-		 * Process ajax calls for notice links
-		 *
-		 * @since 2.0.3
-		 */
-		function ajax_process_notice_link() {
-	
-			$nonce = $_POST['nonce'];
-	
-			if ( ! wp_verify_nonce( $nonce, 'leaky-paywall-notice-nonce' ) )
-				die ( 'Busted!'); 
-	
-			$current_user = wp_get_current_user();
-	
-			update_user_meta( $current_user->ID, 'leaky_paywall_rss_item_notice_link', 1 );
-	
-			echo get_user_meta( $current_user->ID, 'leaky_paywall_rss_item_notice_link', true );
-	
-			exit;
-	
-		}
-		
-		/**
-		 * Force SSL version to TLS1.2 when using cURL
-		 *
-		 * Thanks roykho (WooCommerce Commit)
-		 * Thanks olivierbellone (Stripe Engineer)
-		 * @param resource $curl the handle
-		 * @return null
-		 */
-		public function force_ssl_version( $curl ) {
-			if ( ! $curl ) {
-				return;
-			}
-	
-			if ( OPENSSL_VERSION_NUMBER >= 0x1000100f ) {
-				if ( ! defined( 'CURL_SSLVERSION_TLSv1_2' ) ) {
-					// Note the value 6 comes from its position in the enum that
-					// defines it in cURL's source code.
-					define( 'CURL_SSLVERSION_TLSv1_2', 6 ); // constant not defined in PHP < 5.5
-				}
-			
-				curl_setopt( $curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 );
-			} else {
-				if ( ! defined( 'CURL_SSLVERSION_TLSv1' ) ) {
-					define( 'CURL_SSLVERSION_TLSv1', 1 ); // constant not defined in PHP < 5.5
-				}
-	
-				curl_setopt( $curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1 );
+		if ( 'edit.php' === $hook_suffix ) {
+			$screen = get_current_screen();
+			if ( $screen && 'lp_transaction' === $screen->post_type ) {
+				wp_enqueue_style( 'leaky_paywall_admin_style', LEAKY_PAYWALL_URL . 'css/issuem-leaky-paywall-admin.css', '', LEAKY_PAYWALL_VERSION );
 			}
 		}
 
 	}
-	
+
+	public function get_svg() {
+
+		$svg_b64 = 'PHN2ZyB3aWR0aD0iNDIzIiBoZWlnaHQ9IjQyMyIgdmlld0JveD0iMCAwIDQyMyA0MjMiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik0zNjEuNDAzIDAuNzY0MTZWNjMuMDA5M0g2MS40MDgyQzkxLjQ1NTggMjMuNzc3MiAxMzguMDY3IDAuNzY0MTYgMTg3LjQ4MSAwLjc2NDE2SDM2MS40MDNaIiBmaWxsPSIjRTQ1NjM3Ii8+CjxwYXRoIGQ9Ik02MS40MDgyIDQyMi41MTVWMzYwLjI3SDM2MS40MDNDMzMxLjM1NSAzOTkuNTAyIDI4NC43NjIgNDIyLjUxNSAyMzUuMzMgNDIyLjUxNUg2MS40MDgyWiIgZmlsbD0iI0U0NTYzNyIvPgo8cGF0aCBkPSJNMjQuMDg5NCA2Mi40MDg3SDYxLjQyOTZWMzYwLjg3MkgyNC4wODk0QzExLjE4OTcgMzYwLjg3MiAwLjczMjQyMiAzNTAuNDE1IDAuNzMyNDIyIDMzNy41MTVWODUuNzY1N0MwLjczMjQyMiA3Mi44ODMyIDExLjE4OTcgNjIuNDA4NyAyNC4wODk0IDYyLjQwODdaIiBmaWxsPSIjRTQ1NjM3Ii8+CjxwYXRoIGQ9Ik0zOTguNzQ3IDM2MC44NzJIMzYxLjQwNkwzNjEuNDA2IDYyLjQwODNIMzk4Ljc0N0M0MTEuNjI5IDYyLjQwODMgNDIyLjEwNCA3Mi44NjU3IDQyMi4xMDQgODUuNzY1M0w0MjIuMTA0IDMzNy41MTVDNDIyLjEwNCAzNTAuMzk4IDQxMS42NDYgMzYwLjg3MiAzOTguNzQ3IDM2MC44NzJaIiBmaWxsPSIjRTQ1NjM3Ii8+CjxwYXRoIGQ9Ik0yOTkuOTE4IDEyMy4xNDFIMTIyLjkxOFYzMDAuMTQxSDI5OS45MThWMTIzLjE0MVoiIGZpbGw9IiNFNDU2MzciLz4KPC9zdmc+Cg==';
+
+		$icon = 'data:image/svg+xml;base64,' . $svg_b64;
+
+		return $icon;
+	}
+
+	/**
+	 * Enqueues backend IssueM styles
+	 *
+	 * @param string $hook_suffix The hook suffix.
+	 * @since 1.0.0
+	 */
+	public function admin_wp_enqueue_scripts( $hook_suffix ) {
+
+		if ( 'leaky-paywall_page_leaky-paywall-settings' === $hook_suffix ) {
+			wp_enqueue_media();
+			wp_enqueue_script( 'leaky_paywall_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-settings.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION, true );
+
+			wp_localize_script(
+				'leaky_paywall_js',
+				'leaky_paywall_js',
+				array(
+					'lpJsNonce' => wp_create_nonce('leaky-paywall-js-nonce'),
+				)
+			);
+		}
+
+		if ( 'leaky-paywall_page_leaky-paywall-subscribers' === $hook_suffix ) {
+
+			// Removing i18n of UI datepicker for subscriber page only.
+			remove_action( 'admin_enqueue_scripts', 'wp_localize_jquery_ui_datepicker', 1000 );
+
+			wp_enqueue_script( 'leaky_paywall_subscribers_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-subscribers.js', array( 'jquery-ui-datepicker' ), LEAKY_PAYWALL_VERSION, true );
+			wp_enqueue_style( 'leaky_paywall_admin_subscribers_style', LEAKY_PAYWALL_URL . 'css/leaky-paywall-subscribers.css', '', LEAKY_PAYWALL_VERSION );
+		}
+
+
+		if ( 'leaky-paywall_page_leaky-paywall-tools' === $hook_suffix ) {
+			wp_enqueue_script( 'leaky_paywall_export_js', LEAKY_PAYWALL_URL . 'js/leaky-paywall-export.js', array( 'jquery', 'jquery-ui-datepicker' ), LEAKY_PAYWALL_VERSION, true );
+			wp_enqueue_media();
+			wp_enqueue_script( 'leaky_paywall_import_js', LEAKY_PAYWALL_URL . 'js/leaky-paywall-import.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION, true );
+		}
+
+		if ( 'leaky-paywall_page_leaky-paywall-insights' === $hook_suffix
+			|| 'toplevel_page_issuem-leaky-paywall' === $hook_suffix ) {
+			wp_enqueue_script('leaky_paywall_chart_js', LEAKY_PAYWALL_URL . 'js/chart.min.js', array(), LEAKY_PAYWALL_VERSION, false);
+		}
+
+		wp_localize_script(
+			'leaky_paywall_subscribers_js',
+			'leaky_paywall_notice_ajax',
+			array(
+				'ajaxurl'              => admin_url( 'admin-ajax.php' ),
+				'lpNoticeNonce'        => wp_create_nonce( 'leaky-paywall-notice-nonce' ),
+				'addSubscriberNonce'   => wp_create_nonce( 'leaky_paywall_admin_subscriber_add' ),
+			)
+		);
+
+		if ( 'post.php' === $hook_suffix || 'post-new.php' === $hook_suffix ) {
+			wp_enqueue_script( 'leaky_paywall_post_js', LEAKY_PAYWALL_URL . 'js/issuem-leaky-paywall-post.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION, true );
+		}
+	}
+
+	public function add_type_attribute( $tag, $handle, $src )
+	{
+
+		// Insights script gets the type="module" treatment. Mark WordPress' own
+		// tag rather than printing a new one, so inline scripts attached to the
+		// handle are left as they are.
+		if ( 'leaky_paywall_insights' === $handle ) {
+			$tag = preg_replace( '/(<script\b[^>]*?)\s+type=([\'"])[^\'"]*\2(?=[^>]*\ssrc=)/', '$1', $tag );
+			return preg_replace( '/<script\b(?=[^>]*\ssrc=)/', '<script type="module"', $tag, 1 );
+		}
+
+		// Let publishers inject extra attributes (e.g., data-cookieconsent="ignore"
+		// for Cookiebot, data-ot-ignore for OneTrust) onto any LP-owned script tag
+		// so consent-management platforms don't block functional scripts. Filter
+		// receives an empty array by default; each returned key/value becomes an
+		// attribute on the <script> tag. Only fires for handles we consider ours.
+		$lp_handles = array(
+			'leaky-paywall',
+			'lp-list-builder',
+			'lp-listbuilder-preview',
+			'leaky_paywall_insights',
+			'leaky-paywall-recurring',
+			'lp-offer-engine',
+			'lp-offer-engine-email-admin',
+			// Stripe.js (js.stripe.com/v3/) and LP's Stripe-side registration
+			// glue. Both are required for payment and are 'Necessary' under
+			// GDPR (the visitor is trying to complete a purchase). Including
+			// them here lets publishers whitelist Stripe in one snippet via
+			// the leaky_paywall_script_tag_attributes filter, so their
+			// consent-management platform doesn't block payment scripts.
+			'stripe',
+			'leaky_paywall_stripe_registration',
+		);
+
+		if ( ! in_array( $handle, apply_filters( 'leaky_paywall_owned_script_handles', $lp_handles ), true ) ) {
+			return $tag;
+		}
+
+		$extra_attrs = apply_filters( 'leaky_paywall_script_tag_attributes', array(), $handle, $src );
+
+		if ( empty( $extra_attrs ) || ! is_array( $extra_attrs ) ) {
+			return $tag;
+		}
+
+		$attr_string = '';
+		foreach ( $extra_attrs as $key => $value ) {
+			$attr_string .= ' ' . esc_attr( $key ) . '="' . esc_attr( $value ) . '"';
+		}
+
+		// Inject the new attributes right after the opening <script tag.
+		return preg_replace( '/^<script\b/', '<script' . $attr_string, $tag, 1 );
+	}
+
+
+	/**
+	 * Put a fallback prompt at the top of the post for the JavaScript
+	 * restriction method. It stays hidden while leaky-paywall-check.js works
+	 * normally (the script removes it), and shows if the script never runs,
+	 * so the reader sees why the article is missing and, when logged out, how
+	 * to subscribe or log in, instead of a blank page.
+	 *
+	 * @since 5.3.12
+	 *
+	 * @param string $content Post content.
+	 * @return string
+	 */
+	public function add_js_fallback_prompt( $content ) {
+
+		if ( $this->js_fallback_added || is_feed() || ! is_single() || ! in_the_loop() || ! is_main_query() ) {
+			return $content;
+		}
+
+		$post_id = (int) get_the_ID();
+
+		if ( $post_id !== (int) get_queried_object_id() ) {
+			return $content;
+		}
+
+		$this->js_fallback_added = true;
+
+		/**
+		 * The notice in the JavaScript method's fallback prompt.
+		 *
+		 * @since 5.3.12
+		 *
+		 * @param string $notice  Notice text.
+		 * @param int    $post_id Post being viewed.
+		 */
+		$notice = apply_filters(
+			'leaky_paywall_js_fallback_notice',
+			__( 'This article did not finish loading. Please reload the page. If you use a browser extension that blocks scripts, turn it off for this site and try again.', 'leaky-paywall' ),
+			$post_id
+		);
+
+		$prompt = '<div class="leaky-paywall-js-fallback"><p class="leaky-paywall-js-fallback-notice">' . esc_html( $notice ) . '</p>';
+
+		// Logged-out readers also get the subscribe message, so a blocked
+		// script doesn't cost the signup. Logged-in readers may be paying
+		// subscribers, so they only get the notice.
+		if ( ! is_user_logged_in() ) {
+			$restrictions = new Leaky_Paywall_Restrictions( $post_id );
+			$prompt      .= $restrictions->the_content_paywall_message();
+		}
+
+		$prompt .= '</div>';
+
+		/**
+		 * The JavaScript method's fallback prompt HTML.
+		 *
+		 * @since 5.3.12
+		 *
+		 * @param string $prompt  Prompt HTML. Return '' to leave it out.
+		 * @param int    $post_id Post being viewed.
+		 */
+		$prompt = apply_filters( 'leaky_paywall_js_fallback_prompt', $prompt, $post_id );
+
+		return $prompt . $content;
+	}
+
+	/**
+	 * Enqueues frontend scripts and styles
+	 *
+	 * @since 1.0.0
+	 */
+	public function frontend_scripts() {
+
+		$settings = get_leaky_paywall_settings();
+
+		if ( 'default' === $settings['css_style'] ) {
+			wp_enqueue_style( 'issuem-leaky-paywall', LEAKY_PAYWALL_URL . '/css/issuem-leaky-paywall.css', '', LEAKY_PAYWALL_VERSION );
+		}
+
+		if ( 'js' === leaky_paywall_get_restriction_method( $this->get_restriction_post_id() ) ) {
+
+			if ( is_home() || is_front_page() || is_archive() ) {
+				return;
+			}
+
+			$post_container   = apply_filters( 'leaky_paywall_js_restriction_post_container', $settings['js_restrictions_post_container'] );
+			$page_container   = apply_filters( 'leaky_paywall_js_restriction_page_container', $settings['js_restrictions_page_container'] );
+			$lead_in_elements = leaky_paywall_get_lead_in_elements();
+
+			$check_deps = array();
+			if ( wp_script_is( 'lp-list-builder', 'registered' ) ) {
+				$check_deps[] = 'lp-list-builder';
+			}
+
+			wp_enqueue_script(
+				'leaky-paywall-check',
+				LEAKY_PAYWALL_URL . 'js/leaky-paywall-check.js',
+				$check_deps,
+				LEAKY_PAYWALL_VERSION,
+				true
+			);
+
+			wp_localize_script(
+				'leaky-paywall-check',
+				'leaky_paywall_check_config',
+				array(
+					'rest_url'         => rest_url( 'leaky-paywall/v1/check-restrictions' ),
+					'nonce'            => wp_create_nonce( 'wp_rest' ),
+					'post_container'   => $post_container,
+					'page_container'   => $page_container,
+					'lead_in_elements' => $lead_in_elements,
+					/**
+					 * How long, in milliseconds, the restriction check waits for
+					 * the site to answer before showing the content.
+					 *
+					 * @since 5.3.12
+					 *
+					 * @param int $timeout Milliseconds. Default 8000.
+					 */
+					'timeout'          => max( 1000, (int) apply_filters( 'leaky_paywall_check_timeout', 8000 ) ),
+				)
+			);
+
+			// Hide content before JS restriction check to prevent CLS.
+			$container = is_page() ? $page_container : $post_container;
+			$selectors = array_filter( array_map( 'trim', explode( ',', $container ) ) );
+			$hide_css  = '';
+
+			foreach ( $selectors as $selector ) {
+				$hide_css .= '.single ' . $selector . ' { visibility: hidden; }';
+			}
+
+			// If the check script never runs (blocked by a browser extension,
+			// say), the content stays hidden. A prompt at the top of the post
+			// shows after a delay instead; the script removes it as it starts.
+			if ( is_single() && '' !== $hide_css ) {
+				/**
+				 * Seconds before the fallback prompt shows when the restriction
+				 * check script has not run.
+				 *
+				 * @since 5.3.12
+				 *
+				 * @param int $delay Seconds. Default 6.
+				 */
+				$fallback_delay = max( 1, (int) apply_filters( 'leaky_paywall_js_fallback_delay', 6 ) );
+
+				$hide_css .= '.leaky-paywall-js-fallback { visibility: hidden; max-height: 0; overflow: hidden; animation: leaky-paywall-js-fallback 0s linear ' . $fallback_delay . 's forwards; }';
+				$hide_css .= '@keyframes leaky-paywall-js-fallback { to { visibility: visible; max-height: none; overflow: visible; } }';
+
+				add_filter( 'the_content', array( $this, 'add_js_fallback_prompt' ), 20 );
+			}
+
+			wp_register_style( 'leaky-paywall-restrictions', false );
+			wp_enqueue_style( 'leaky-paywall-restrictions' );
+			wp_add_inline_style( 'leaky-paywall-restrictions', $hide_css );
+		}
+
+		wp_enqueue_script( 'zeen101_micromodal', LEAKY_PAYWALL_URL . 'js/micromodal.min.js', array('jquery'), LEAKY_PAYWALL_VERSION, true);
+		wp_enqueue_script( 'leaky_paywall_validate', LEAKY_PAYWALL_URL . 'js/leaky-paywall-validate.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION, true );
+		wp_enqueue_script( 'leaky_paywall_script', LEAKY_PAYWALL_URL . 'js/script.js', array( 'jquery' ), LEAKY_PAYWALL_VERSION, true );
+
+		wp_localize_script(
+			'leaky_paywall_validate',
+			'leaky_paywall_validate_ajax',
+			array(
+				'ajaxurl' => admin_url( 'admin-ajax.php', 'relative' ),
+				'register_nonce' => wp_create_nonce( 'lp_register_nonce' ),
+				'password_text' =>  esc_html__('Passwords do not match.', 'leaky-paywall'),
+				// When this page's nonces were made, so a copy served from a
+				// page cache can tell they may have expired.
+				'nonces_created' => time(),
+			)
+		);
+
+		wp_localize_script(
+			'leaky_paywall_script',
+			'leaky_paywall_script_ajax',
+			array(
+				'ajaxurl'   => admin_url( 'admin-ajax.php', 'relative' ),
+				'stripe_pk' => leaky_paywall_get_stripe_public_key(),
+			)
+		);
+
+		$gateways = new Leaky_Paywall_Payment_Gateways();
+
+		if ( ( $gateways->is_gateway_enabled( 'stripe' ) || $gateways->is_gateway_enabled('stripe_checkout') ) && leaky_paywall_get_stripe_public_key() ) {
+
+			// Same loading as Stripe.js: WordPress won't defer Stripe.js while a script that depends on it loads normally.
+			wp_enqueue_script('leaky_paywall_stripe_registration', LEAKY_PAYWALL_URL . 'js/stripe-registration.js', array('jquery', 'stripe'), LEAKY_PAYWALL_VERSION, leaky_paywall_stripe_script_args(true));
+
+			wp_localize_script(
+				'leaky_paywall_stripe_registration',
+				'leaky_paywall_stripe_registration_ajax',
+				array(
+					'ajaxurl'   => admin_url('admin-ajax.php', 'relative'),
+					'stripe_pk' => leaky_paywall_get_stripe_public_key(),
+					'continue_text' => esc_html__('Processing... Please Wait', 'leaky-paywall'),
+					'next_text' => esc_html(leaky_paywall_get_registration_next_text()),
+					'billing_address' => $settings['stripe_billing_address'],
+					'redirect_url' => get_page_link($settings['page_for_profile']),
+					'client_id' => ( 'live' === leaky_paywall_get_current_mode() && ! empty( $settings['connected_account_id'] ) ) ? $settings['connected_account_id'] : '',
+					'automatic_tax_enabled' => ( 'on' === $settings['stripe_automatic_tax'] && 'on' === $settings['stripe_billing_address'] ) ? 'on' : 'off',
+					'tax_preview_nonce' => wp_create_nonce( 'lp_tax_preview' ),
+					'error_nonce' => wp_create_nonce( 'lp_checkout_error' ),
+					'request_timeout' => 45000,
+					'change_subscription_text' => esc_html__( 'Change Subscription', 'leaky-paywall' ),
+					/**
+					 * Filters the Stripe Elements appearance used by the registration form.
+					 *
+					 * Passed to stripe.elements() as `appearance`, so the payment and
+					 * address fields can match the site's colours, fonts and corners.
+					 * See https://docs.stripe.com/elements/appearance-api.
+					 *
+					 * @since 5.3.6
+					 *
+					 * @param array $appearance Stripe appearance object.
+					 */
+					'elements_appearance' => (object) apply_filters(
+						'leaky_paywall_stripe_elements_appearance',
+						array(
+							'theme'     => 'stripe',
+							'variables' => array(
+								'borderRadius' => '6px',
+							),
+						)
+					),
+					/**
+					 * Filters the fonts loaded into Stripe Elements.
+					 *
+					 * Stripe's fields render in an iframe and can't use the site's web
+					 * fonts unless they are loaded here, for example
+					 * array( array( 'cssSrc' => 'https://fonts.googleapis.com/css2?family=Inter' ) ).
+					 * Pair it with a fontFamily variable in the appearance filter.
+					 *
+					 * @since 5.3.6
+					 *
+					 * @param array $fonts Stripe fonts array.
+					 */
+					'elements_fonts' => array_values( (array) apply_filters( 'leaky_paywall_stripe_elements_fonts', array() ) ),
+					'messages' => array(
+						'address_needed' => esc_html__( 'Please enter your billing address.', 'leaky-paywall' ),
+						'request_failed' => esc_html__( 'We could not reach the payment step. Please check your connection and try again.', 'leaky-paywall' ),
+						'timeout' => esc_html__( 'This is taking longer than it should. Please try again.', 'leaky-paywall' ),
+						'unexpected' => esc_html__( 'An unexpected error occurred. Please try again.', 'leaky-paywall' ),
+						'payment_incomplete' => esc_html__( 'Your payment was not completed. Please try again or use a different payment method.', 'leaky-paywall' ),
+						'stripe_blocked' => esc_html__( 'Our secure payment form could not load. Cookie settings, a browser extension or a work network can block it. Please allow necessary cookies for this site, or try another browser or network, then reload this page.', 'leaky-paywall' ),
+					),
+				)
+			);
+
+		}
+	}
+
+	/**
+	 * Check if zeen101's Leaky Paywall MultiSite options are enabled
+	 *
+	 * @since CHANGEME
+	 */
+	public function is_site_wide_enabled() {
+		return ( is_multisite() ) ? get_site_option( 'issuem-leaky-paywall-site-wide' ) : false;
+	}
+
+	/**
+	 * Create and Display Leaky Paywall Subscribers page
+	 *
+	 * @since 1.0.0
+	 */
+	public function subscribers_page() {
+		global $blog_id;
+		$settings = get_leaky_paywall_settings();
+
+		if ( is_multisite_premium() && ! is_main_site( $blog_id ) ) {
+			$site = '_' . $blog_id;
+		} else {
+			$site = '';
+		}
+
+		$date_format        = 'F j, Y';
+		$jquery_date_format = leaky_paywall_jquery_datepicker_format( $date_format );
+		$headings           = apply_filters( 'leaky_paywall_bulk_add_headings', array( 'username', 'email', 'price', 'expires', 'status', 'level-id', 'subscriber-id' ) );
+
+		$mode = 'off' === $settings['test_mode'] ? 'live' : 'test';
+
+		$this->display_zeen101_dot_com_leaky_rss_item();
+
+		?>
+
+		<div id="lp-header" class="lp-header">
+			<div id="lp-header-wrapper">
+				<span id="lp-header-branding">
+					<img class="lp-header-logo" width="200" src="<?php echo esc_url( LEAKY_PAYWALL_URL ) . '/images/leaky-paywall-logo.png'; ?>">
+				</span>
+				<span class="lp-header-page-title-wrap">
+					<span class="lp-header-separator">/</span>
+					<h1 class="lp-header-page-title">Subscribers</h1>
+				</span>
+			</div>
+		</div>
+
+
+			<div class="wrap">
+
+			<?php
+			if ( ! empty( $_POST['leaky_paywall_add_subscriber'] ) ) {
+				if ( ! wp_verify_nonce( sanitize_key( $_POST['leaky_paywall_add_subscriber'] ), 'add_new_subscriber' ) ) {
+					echo '<div class="error settings-error" id="setting-error-invalid_nonce"><p><strong>' . esc_html__( 'Unable to verify security token. Subscriber not added. Please try again.', 'leaky-paywall' ) . '</strong></p></div>';
+				} else {
+					// process form data.
+					if (
+						! empty( $_POST['leaky-paywall-subscriber-email'] ) && is_email( trim( rawurldecode( sanitize_email( wp_unslash( $_POST['leaky-paywall-subscriber-email'] ) ) ) ) )
+						&& ! empty( $_POST['leaky-paywall-subscriber-login'] )
+					) {
+
+						$login           = isset( $_POST['leaky-paywall-subscriber-login'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-login'] ) ) : '';
+						$email           = isset( $_POST['leaky-paywall-subscriber-email'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-email'] ) ) : '';
+						$payment_gateway = isset( $_POST['leaky-paywall-subscriber-payment-gateway'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-payment-gateway'] ) ) : '';
+						$subscriber_id   = isset( $_POST['leaky-paywall-subscriber-id'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-id'] ) ) : '';
+						if ( empty( $_POST['leaky-paywall-subscriber-expires'] ) ) {
+							$expires = 0;
+						} else {
+							$expires = gmdate( 'Y-m-d 23:59:59', strtotime( trim( urldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-expires'] ) ) ) ) ) );
+						}
+
+						$meta = array(
+							'level_id'        => isset( $_POST['leaky-paywall-subscriber-level-id'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-level-id'] ) ) : '',
+							'subscriber_id'   => $subscriber_id,
+							'price'           => isset( $_POST['leaky-paywall-subscriber-price'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-price'] ) ) : '',
+							'description'     => __( 'Manual Addition', 'leaky-paywall' ),
+							'expires'         => $expires,
+							'payment_gateway' => $payment_gateway,
+							'payment_status'  => isset( $_POST['leaky-paywall-subscriber-status'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-status'] ) ) : '',
+							'interval'        => 0,
+							'plan'            => '',
+							'site'            => $site,
+						);
+
+						$user_id = leaky_paywall_new_subscriber( null, $email, $subscriber_id, $meta, $login );
+
+						do_action( 'add_leaky_paywall_subscriber', $user_id );
+
+						echo '<div class="updated notice is-dismissible" id="message"><p><strong>' . esc_html__( 'Subscriber added.', 'leaky-paywall' ) . '</strong></p></div>';
+					} else {
+
+						echo '<div class="error settings-error" id="setting-error-missing_email"><p><strong>' . esc_html__( 'You must include a valid email address.', 'leaky-paywall' ) . '</strong></p></div>';
+					}
+				}
+			} elseif ( ! empty( $_POST['leaky_paywall_edit_subscriber'] ) ) {
+
+				if ( ! wp_verify_nonce( sanitize_key( $_POST['leaky_paywall_edit_subscriber'] ), 'edit_subscriber' ) ) {
+					echo '<div class="error settings-error" id="setting-error-invalid_nonce"><p><strong>' . esc_html__( 'Unable to verify security token. Subscriber not added. Please try again.', 'leaky-paywall' ) . '</strong></p></div>';
+				} else {
+					// process form data.
+					if (
+						! empty( $_POST['leaky-paywall-subscriber-email'] ) && is_email( trim( rawurldecode( sanitize_email( wp_unslash( $_POST['leaky-paywall-subscriber-email'] ) ) ) ) )
+						&& ! empty( $_POST['leaky-paywall-subscriber-original-email'] ) && is_email( trim( rawurldecode( sanitize_email( wp_unslash( $_POST['leaky-paywall-subscriber-original-email'] ) ) ) ) )
+						&& ! empty( $_POST['leaky-paywall-subscriber-login'] ) && ! empty( $_POST['leaky-paywall-subscriber-original-login'] )
+					) {
+
+						$orig_login = isset( $_POST['leaky-paywall-subscriber-original-login'] ) ? trim( rawurldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-original-login'] ) ) ) ) : '';
+						$orig_email = isset( $_POST['leaky-paywall-subscriber-original-email'] ) ? trim( rawurldecode( sanitize_email( wp_unslash( $_POST['leaky-paywall-subscriber-original-email'] ) ) ) ) : '';
+						$user       = get_user_by( 'email', $orig_email );
+
+						if ( ! empty( $user ) ) {
+							$new_login       = isset( $_POST['leaky-paywall-subscriber-login'] ) ? trim( rawurldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-login'] ) ) ) ) : '';
+							$new_email       = isset( $_POST['leaky-paywall-subscriber-email'] ) ? trim( rawurldecode( sanitize_email( wp_unslash( $_POST['leaky-paywall-subscriber-email'] ) ) ) ) : '';
+							$price           = isset( $_POST['leaky-paywall-subscriber-price'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-price'] ) ) : '';
+							$status          = isset( $_POST['leaky-paywall-subscriber-status'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-status'] ) ) : '';
+							$payment_gateway = isset( $_POST['leaky-paywall-subscriber-payment-gateway'] ) ? trim( rawurldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-payment-gateway'] ) ) ) ) : '';
+							$subscriber_id   = isset( $_POST['leaky-paywall-subscriber-id'] ) ? trim( rawurldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-id'] ) ) ) ) : '';
+							$plan            = isset( $_POST['leaky-paywall-plan'] ) ? sanitize_text_field( wp_unslash( $_POST['leaky-paywall-plan'] ) ) : '';
+
+							if ( empty( $_POST['leaky-paywall-subscriber-expires'] ) ) {
+								$expires = 0;
+							} else {
+								$expires = gmdate( 'Y-m-d 23:59:59', strtotime( urldecode( sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-expires'] ) ) ) ) );
+							}
+
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, true ) !== $price ) {
+								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, $price );
+							}
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, true ) !== $expires ) {
+								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, $expires );
+							}
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, true ) !== $status ) {
+								leaky_paywall_set_subscriber_status( $user->ID, $status, 'registration' );
+							}
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, true ) !== $payment_gateway ) {
+								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, $payment_gateway );
+							}
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, true ) !== $subscriber_id ) {
+								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, $subscriber_id );
+							}
+							if ( get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_plan' . $site, true ) !== $plan ) {
+								update_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_plan' . $site, $plan );
+							}
+
+							if ( $orig_email !== $new_email ) {
+								$args               = array( 'ID' => $user->ID );
+								$args['user_email'] = ( $orig_email === $new_email ) ? $orig_email : $new_email;
+
+								$user_id = wp_update_user( $args );
+							}
+
+							if ( $orig_login !== $new_login ) {
+								global $wpdb;
+								$wpdb->update(
+									$wpdb->users,
+									array( 'user_login' => $new_login ),
+									array( 'ID' => $user->ID ),
+									array( '%s' ),
+									array( '%d' )
+								);
+								clean_user_cache( $user->ID );
+							}
+
+							if ( isset( $_POST['leaky-paywall-subscriber-level-id'] ) ) {
+								leaky_paywall_set_subscriber_level( $user->ID, sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-level-id'] ) ), 'admin' );
+							}
+
+							if ( isset( $_POST['leaky-paywall-subscriber-notes'] ) ) {
+								update_user_meta( $user->ID, '_leaky_paywall_subscriber_notes', sanitize_text_field( wp_unslash( $_POST['leaky-paywall-subscriber-notes'] ) ) );
+							}
+
+							do_action( 'update_leaky_paywall_subscriber', $user->ID );
+
+							echo '<div class="updated notice is-dismissible" id="message"><p><strong>' . esc_html__( 'Subscriber updated.', 'leaky-paywall' ) . '</strong></p></div>';
+						}
+					} else {
+
+						echo '<div class="error settings-error" id="setting-error-missing_email"><p><strong>' . esc_html__( 'You must include a valid email address.', 'leaky-paywall' ) . '</strong></p></div>';
+					}
+				}
+			}
+
+			// Create an instance of our package class...
+			$subscriber_table = new Leaky_Paywall_Subscriber_List_Table();
+			$pagenum          = $subscriber_table->get_pagenum();
+			// Fetch, prepare, sort, and filter our data...
+			$subscriber_table->prepare_items();
+			$total_pages = $subscriber_table->get_pagination_arg( 'total_pages' );
+			if ( $pagenum > $total_pages && $total_pages > 0 ) {
+				wp_safe_redirect( esc_url_raw( add_query_arg( 'paged', $total_pages ) ) );
+				exit();
+			}
+
+			?>
+
+				<div id="leaky-paywall-subscriber-add-edit">
+				<?php
+
+				$email = '';
+
+				if ( isset( $_GET['edit'] ) ) {
+					$email = rawurldecode( sanitize_email( wp_unslash( $_GET['edit'] ) ) );
+				}
+
+				$user = get_user_by( 'email', $email );
+
+				if ( ! empty( $email ) && ! empty( $user ) ) {
+
+					$login = $user->user_login;
+
+					$subscriber_id       = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_subscriber_id' . $site, true );
+					$plan                = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_plan' . $site, true );
+					$subscriber_level_id = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_level_id' . $site, true );
+					$payment_status      = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_status' . $site, true );
+					$payment_gateway     = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_payment_gateway' . $site, true );
+					$price               = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_price' . $site, true );
+					$expires             = get_user_meta( $user->ID, '_issuem_leaky_paywall_' . $mode . '_expires' . $site, true );
+					$subscriber_notes    = get_user_meta( $user->ID, '_leaky_paywall_subscriber_notes', true );
+
+					if ( '0000-00-00 00:00:00' === $expires ) {
+						$expires = '';
+					} else {
+						$expires = mysql2date( $date_format, $expires, false );
+					}
+
+					?>
+						<form id="leaky-paywall-susbcriber-edit" name="leaky-paywall-subscriber-edit" method="post">
+							<div style="display: table">
+								<p><label for="leaky-paywall-subscriber-login" style="display:table-cell"><?php esc_html_e( 'Username (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-login" class="regular-text" type="text" value="<?php echo esc_attr( $login ); ?>" name="leaky-paywall-subscriber-login" /></p><input id="leaky-paywall-subscriber-original-login" type="hidden" value="<?php echo esc_attr( $login ); ?>" name="leaky-paywall-subscriber-original-login" /></p>
+								<p><label for="leaky-paywall-subscriber-email" style="display:table-cell"><?php esc_html_e( 'Email Address (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-email" class="regular-text" type="text" value="<?php echo esc_attr( $email ); ?>" placeholder="support@zeen101.com" name="leaky-paywall-subscriber-email" /></p><input id="leaky-paywall-subscriber-original-email" type="hidden" value="<?php echo esc_attr( $email ); ?>" name="leaky-paywall-subscriber-original-email" /></p>
+								<p><label for="leaky-paywall-subscriber-price" style="display:table-cell"><?php esc_html_e( 'Price Paid', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-price" class="regular-text" type="text" value="<?php echo esc_attr( $price ); ?>" placeholder="0.00" name="leaky-paywall-subscriber-price" /></p>
+								<p>
+									<label for="leaky-paywall-subscriber-expires" style="display:table-cell"><?php esc_html_e( 'Expires', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-expires" class="regular-text datepicker" type="text" value="<?php echo esc_attr( $expires ); ?>" placeholder="<?php echo esc_attr( gmdate( $date_format, time() ) ); ?>" name="leaky-paywall-subscriber-expires" autocomplete="off" />
+									<input type="hidden" name="date_format" value="<?php echo esc_attr( $jquery_date_format ); ?>" />
+									<br><span style="color: #999;"><?php esc_html_e( 'Enter 0 for never expires', 'leaky-paywall' ); ?></span>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-level-id" style="display:table-cell"><?php esc_html_e( 'Subscription Level', 'leaky-paywall' ); ?></label>
+									<select name="leaky-paywall-subscriber-level-id">
+									<?php
+									foreach ( $settings['levels'] as $key => $level ) {
+										if ( ! $level['label'] ) {
+											continue;
+										}
+										echo '<option value="' . esc_attr( $key ) . '" ' . selected( $key, $subscriber_level_id, true ) . '>' . esc_html( stripslashes( $level['label'] ) );
+										echo isset($level['deleted']) && $level['deleted'] == 1 ? '(deleted)' : '';
+										echo '</option>';
+									}
+									?>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-status" style="display:table-cell"><?php esc_html_e( 'Payment Status', 'leaky-paywall' ); ?></label>
+									<select name="leaky-paywall-subscriber-status">
+										<option value="active" <?php selected( 'active', $payment_status ); ?>><?php esc_html_e( 'Active', 'leaky-paywall' ); ?></option>
+										<option value="pending_cancel" <?php selected( 'pending_cancel', $payment_status ); ?>><?php esc_html_e( 'Pending Cancel', 'leaky-paywall' ); ?></option>
+										<option value="trial" <?php selected( 'trial', $payment_status ); ?>><?php esc_html_e( 'Trial', 'leaky-paywall' ); ?></option>
+										<option value="past_due" <?php selected( 'past_due', $payment_status ); ?>><?php esc_html_e( 'Past Due', 'leaky-paywall' ); ?></option>
+										<option value="canceled" <?php selected( 'canceled', $payment_status ); ?>><?php esc_html_e( 'Canceled', 'leaky-paywall' ); ?></option>
+										<option value="expired" <?php selected( 'expired', $payment_status ); ?>><?php esc_html_e( 'Expired', 'leaky-paywall' ); ?></option>
+										<option value="deactivated" <?php selected( 'deactivated', $payment_status ); ?>><?php esc_html_e( 'Deactivated', 'leaky-paywall' ); ?></option>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-payment-gateway" style="display:table-cell"><?php esc_html_e( 'Payment Method', 'leaky-paywall' ); ?></label>
+									<?php $payment_gateways = leaky_paywall_payment_gateways(); ?>
+									<select name="leaky-paywall-subscriber-payment-gateway">
+										<?php
+										foreach ( $payment_gateways as $key => $gateway ) {
+											echo '<option value="' . esc_attr( $key ) . '" ' . selected( $key, $payment_gateway, false ) . '>' . esc_html( $gateway ) . '</option>';
+										}
+										?>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-id" style="display:table-cell"><?php esc_html_e( 'Subscriber ID', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-id" class="regular-text" type="text" value="<?php echo esc_attr( $subscriber_id ); ?>" name="leaky-paywall-subscriber-id" />
+								</p>
+								<p>
+									<label for="leaky-paywall-plan" style="display:table-cell"><?php esc_html_e( 'Plan', 'leaky-paywall' ); ?></label><input id="leaky-paywall-plan" class="regular-text" type="text" value="<?php echo esc_attr( $plan ); ?>" name="leaky-paywall-plan" />
+									<br><span style="color: #999;"><?php esc_html_e( 'Leave empty for Non-Recurring', 'leaky-paywall' ); ?></span>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-notes" style="display:table-cell"><?php esc_html_e( 'Subscriber Notes', 'leaky-paywall' ); ?></label>
+									<textarea id="leaky-paywall-subscriber-notes" class="regular-text" name="leaky-paywall-subscriber-notes"><?php echo esc_html( $subscriber_notes ); ?></textarea>
+								</p>
+								<?php do_action( 'update_leaky_paywall_subscriber_form', $user->ID ); ?>
+							</div>
+							<?php submit_button( 'Update Subscriber' ); ?>
+							<p>
+								<a href="<?php echo esc_url( remove_query_arg( 'edit' ) ); ?>"><?php esc_html_e( 'Cancel', 'leaky-paywall' ); ?></a>
+							</p>
+							<?php wp_nonce_field( 'edit_subscriber', 'leaky_paywall_edit_subscriber' ); ?>
+						</form>
+					<?php } else { ?>
+						<form id="leaky-paywall-susbcriber-add" name="leaky-paywall-subscriber-add" method="post">
+							<div style="display: table">
+								<p><label for="leaky-paywall-subscriber-login" style="display:table-cell"><?php esc_html_e( 'Username (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-login" class="regular-text" type="text" value="" name="leaky-paywall-subscriber-login" /></p>
+								<p><label for="leaky-paywall-subscriber-email" style="display:table-cell"><?php esc_html_e( 'Email Address (required)', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-email" class="regular-text" type="text" value="" placeholder="support@zeen101.com" name="leaky-paywall-subscriber-email" /></p>
+								<p><label for="leaky-paywall-subscriber-price" style="display:table-cell"><?php esc_html_e( 'Price Paid', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-price" class="regular-text" type="text" value="" placeholder="0.00" name="leaky-paywall-subscriber-price" /></p>
+								<p>
+									<label for="leaky-paywall-subscriber-expires" style="display:table-cell"><?php esc_html_e( 'Expires', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-expires" class="regular-text datepicker" type="text" value="" placeholder="<?php echo esc_attr( gmdate( $date_format, time() ) ); ?>" name="leaky-paywall-subscriber-expires" autocomplete="off" />
+									<input type="hidden" name="date_format" value="<?php echo esc_attr( $jquery_date_format ); ?>" />
+									<br><span style="color: #999;"><?php esc_html_e( 'Enter 0 for never expires', 'leaky-paywall' ); ?></span>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-level-id" style="display:table-cell"><?php esc_html_e( 'Subscription Level', 'leaky-paywall' ); ?></label>
+									<select name="leaky-paywall-subscriber-level-id">
+										<?php
+										foreach ( $settings['levels'] as $key => $level ) {
+											if ( ! $level['label'] ) {
+												continue;
+											}
+											if (isset($level['deleted']) ) {
+												continue;
+											}
+											echo '<option value="' . esc_attr( $key ) . '">' . esc_html( stripslashes( $level['label'] ) );
+											echo isset( $level['deleted'] ) && $level['deleted'] == 1 ? '(deleted)' : '';
+											echo '</option>';
+										}
+										?>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-status" style="display:table-cell"><?php esc_html_e( 'Payment Status', 'leaky-paywall' ); ?></label>
+									<select name="leaky-paywall-subscriber-status">
+										<option value="active"><?php esc_html_e( 'Active', 'leaky-paywall' ); ?></option>
+										<option value="pending_cancel"><?php esc_html_e( 'Pending Cancel', 'leaky-paywall' ); ?></option>
+										<option value="trial"><?php esc_html_e( 'Trial', 'leaky-paywall' ); ?></option>
+										<option value="past_due"><?php esc_html_e( 'Past Due', 'leaky-paywall' ); ?></option>
+										<option value="canceled"><?php esc_html_e( 'Canceled', 'leaky-paywall' ); ?></option>
+										<option value="expired"><?php esc_html_e( 'Expired', 'leaky-paywall' ); ?></option>
+										<option value="deactivated"><?php esc_html_e( 'Deactivated', 'leaky-paywall' ); ?></option>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-payment-gateway" style="display:table-cell"><?php esc_html_e( 'Payment Method', 'leaky-paywall' ); ?></label>
+									<?php $payment_gateways = leaky_paywall_payment_gateways(); ?>
+									<select name="leaky-paywall-subscriber-payment-gateway">
+										<?php
+										foreach ( $payment_gateways as $key => $gateway ) {
+											echo '<option value="' . esc_attr( $key ) . '">' . esc_html( $gateway ) . '</option>';
+										}
+										?>
+									</select>
+								</p>
+								<p>
+									<label for="leaky-paywall-subscriber-id" style="display:table-cell"><?php esc_html_e( 'Subscriber ID', 'leaky-paywall' ); ?></label><input id="leaky-paywall-subscriber-id" class="regular-text" type="text" value="" name="leaky-paywall-subscriber-id" />
+								</p>
+								<?php do_action( 'add_leaky_paywall_subscriber_form' ); ?>
+							</div>
+							<?php submit_button( 'Add New Subscriber' ); ?>
+							<?php wp_nonce_field( 'add_new_subscriber', 'leaky_paywall_add_subscriber' ); ?>
+						</form>
+
+						<?php do_action( 'leaky_paywall_after_new_subscriber_form' ); ?>
+
+					<?php } ?>
+					<br class="clear">
+				</div>
+
+				<!-- Forms are NOT created automatically, so you need to wrap the table in one to use features like bulk actions -->
+				<form id="leaky-paywall-subscribers" method="get">
+					<!-- For plugins, we also need to ensure that the form posts back to our current page -->
+					<input type="hidden" name="page" value="<?php echo isset( $_GET['page'] ) ? esc_attr( sanitize_text_field( wp_unslash( $_GET['page'] ) ) ) : ''; ?>" />
+					<!-- Now we can render the completed list table -->
+					<div class="tablenav top">
+						<?php $subscriber_table->user_views(); ?>
+						<?php $subscriber_table->search_box( __( 'Search Subscribers', 'leaky-paywall' ), 'leaky-paywall' ); ?>
+					</div>
+					<?php $subscriber_table->display(); ?>
+				</form>
+
+			</div>
+			<?php
+
+	}
+
+	/**
+	 * Outputs the Leaky Paywall Add Ons page
+	 *
+	 * @since 3.1.3
+	 */
+	public function insights_page() {
+		?>
+			<div id="lp-wit-app">
+
+				<div class="wrap">
+
+					<app-stats></app-stats>
+
+				</div>
+
+			</div>
+		<?php
+
+	}
+
+	/**
+	 * Display admin notice when the standalone Multiple Levels plugin is still active.
+	 */
+	public function multiple_levels_deactivation_notice() {
+		if ( is_plugin_active( 'leaky-paywall-multiple-levels/leaky-paywall-multiple-levels.php' ) ) {
+			echo '<div class="notice notice-info is-dismissible">';
+			echo '<p><strong>Leaky Paywall:</strong> Multiple Levels is now built into Leaky Paywall. You can safely deactivate and delete the <em>Leaky Paywall - Multiple Levels</em> plugin.</p>';
+			echo '</div>';
+		}
+	}
+
+	/**
+	 * Display admin notice when the standalone Reporting Tool plugin is still active.
+	 */
+	public function reporting_tool_deactivation_notice() {
+		if ( is_plugin_active( 'leaky-paywall-reporting-tool/leaky-paywall-reporting-tool.php' ) ) {
+			echo '<div class="notice notice-warning is-dismissible">';
+			echo '<p><strong>Leaky Paywall:</strong> The Reporting Tool is now built into Leaky Paywall under <strong>Tools &gt; Export</strong>. Please deactivate and delete the <em>Leaky Paywall - Reporting Tool</em> plugin. Its own export downloads no longer work, because the folder it saved them to is now closed to direct access.</p>';
+			echo '</div>';
+		}
+	}
+
+	/**
+	 * Remove the old Reporting Tool submenu when the plugin is still active.
+	 */
+	public function suppress_legacy_reporting_tool_menu() {
+		if ( is_plugin_active( 'leaky-paywall-reporting-tool/leaky-paywall-reporting-tool.php' ) ) {
+			remove_submenu_page( 'issuem-leaky-paywall', 'reporting-tool' );
+		}
+	}
+
+	/**
+	 * Display admin notice when the standalone Bulk Import plugin is still active.
+	 */
+	public function bulk_import_deactivation_notice() {
+		if ( is_plugin_active( 'leaky-paywall-bulk-import-subscribers/leaky-paywall-bulk-import-subscribers.php' ) ) {
+			echo '<div class="notice notice-info is-dismissible">';
+			echo '<p><strong>Leaky Paywall:</strong> Bulk Import is now built into Leaky Paywall under <strong>Tools &gt; Import</strong>. You can safely deactivate and delete the <em>Leaky Paywall - Bulk Import Subscribers</em> plugin.</p>';
+			echo '</div>';
+		}
+	}
+
+	/**
+	 * Remove the old Bulk Import submenu when the plugin is still active.
+	 */
+	public function suppress_legacy_bulk_import_menu() {
+		if ( is_plugin_active( 'leaky-paywall-bulk-import-subscribers/leaky-paywall-bulk-import-subscribers.php' ) ) {
+			remove_submenu_page( 'issuem-leaky-paywall', 'lp-bulk-import' );
+		}
+	}
+
+	/**
+	 * Outputs the Leaky Paywall Add Ons page
+	 *
+	 * @since 3.1.3
+	 */
+	public function upgrade_page() {
+		?>
+			<div id="leaky-paywall-upgrade-page-wrapper">
+				<div class="lp-upgrade-header">
+					<img src="<?php echo esc_url( LEAKY_PAYWALL_URL ) . '/images/leaky-paywall-logo.png'; ?>" width="200" alt="Leaky Paywall">
+				</div>
+				<div class="lp-upgrade-card">
+					<h2><?php esc_html_e( 'Upgrade to Leaky Paywall Pro', 'leaky-paywall' ); ?></h2>
+					<p class="lp-upgrade-tagline">
+						<?php esc_html_e( 'Gain access to our proven subscription building system and 40+ Leaky Paywall extensions when you upgrade.', 'leaky-paywall' ); ?>
+					</p>
+					<ul>
+						<li><?php esc_html_e( 'Personal setup meeting and priority support', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'One-on-one strategic support meeting', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Free-to-paid subscription plans, donations, pay per article, timewall, and flipbook access', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Add smart on-site subscriber level targeting for your promotions', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Group and corporate access plans', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Paywall hardening to stop incognito browsing', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Integrations with CRMs, circulation software, and payment gateways', 'leaky-paywall' ); ?></li>
+						<li><?php esc_html_e( 'Sell single purchase access to multiple websites', 'leaky-paywall' ); ?></li>
+					</ul>
+					<p>
+						<a class="lp-upgrade-button" target="_blank" href="https://leakypaywall.com/upgrade-to-leaky-paywall-pro/?utm_medium=plugin&utm_source=upgrade&utm_campaign=settings"><?php esc_html_e( 'Upgrade Now', 'leaky-paywall' ); ?></a>
+					</p>
+				</div>
+			</div>
+
+			<?php
+
+	}
+
+	/**
+	 * Display paypal setup notice in WP admin
+	 */
+	public function paypal_standard_secure_notice() {
+		if ( current_user_can( 'manage_options' ) ) {
+			?>
+				<div id="missing-paypal-settings" class="update-nag notice">
+				<?php
+				$settings_link = esc_url(
+					add_query_arg(
+						array(
+							'page' => 'issuem-leaky-paywall',
+							'tab'  => 'payments',
+						),
+						admin_url( 'admin.php' )
+					)
+				);
+				/* Translators: %s - url for settings */
+				printf( esc_attr__( 'Please complete your PayPal setup for Leaky Paywall. %s.', 'leaky-paywall' ), '<a class="btn" href="' . esc_url( $settings_link ) . '">' . esc_html__( 'Complete Your Setup Now', 'leaky-paywall' ) . '</a>' );
+				?>
+				</div>
+				<?php
+		}
+	}
+
+
+	/**
+	 * Displays latest RSS item from Zeen101.com on Subscriber page
+	 *
+	 * @since 1.0.0
+	 */
+	public function display_zeen101_dot_com_leaky_rss_item() {
+		$current_user = wp_get_current_user();
+
+		$hide = get_user_meta( $current_user->ID, 'leaky_paywall_rss_item_notice_link', true );
+
+		if ( 1 === $hide ) {
+			return;
+		}
+
+		$last_rss_item = get_option( 'last_zeen101_dot_com_leaky_rss_item', true );
+
+		if ( $last_rss_item ) {
+			echo '<div class="notice notice-success">';
+			echo wp_kses_post( $last_rss_item );
+			echo '<p><a href="#" class="lp-notice-link" data-notice="rss_item" data-type="dismiss">' . esc_html__( 'Dismiss', 'leaky-paywall' ) . '</a></p>';
+			echo '</div>';
+		}
+	}
+
+	/**
+	 * Process ajax calls for notice links
+	 *
+	 * @since 2.0.3
+	 */
+	public function ajax_process_notice_link() {
+		$nonce = isset( $_POST['nonce'] ) ? sanitize_key( $_POST['nonce'] ) : '';
+
+		if ( ! wp_verify_nonce( $nonce, 'leaky-paywall-notice-nonce' ) ) {
+			die( 'Busted!' );
+		}
+
+		$current_user = wp_get_current_user();
+
+		update_user_meta( $current_user->ID, 'leaky_paywall_rss_item_notice_link', 1 );
+
+		exit;
+	}
+
+	public function ajax_add_subscriber() {
+		$admin_subscriber = new Leaky_Paywall_Admin_Subscriber();
+		$admin_subscriber->ajax_add_subscriber();
+	}
+
+	/**
+	 * Sanitize level settings
+	 *
+	 * @param array $levels The levels to sanitize.
+	 * @return array
+	 */
+	public function sanitize_levels( $levels ) {
+		$text_fields     = array( 'label', 'deleted', 'price', 'subscription_length_type', 'interval_count', 'interval', 'hide_subscribe_card' );
+		$textarea_fields = array( 'description', 'registration_form_description' );
+
+		foreach ( $levels as $i => $level ) {
+
+			foreach ( $level as $key => $value ) {
+
+				if ( in_array( $key, $text_fields ) ) {
+					$levels[ $i ][ $key ] = sanitize_text_field( wp_unslash( $value ) );
+				}
+
+				if ( in_array( $key, $textarea_fields ) ) {
+					$levels[ $i ][ $key ] = wp_kses_post( wp_unslash( $value ) );
+				}
+
+				if ( 'post_types' == $key ) {
+					$levels[ $i ][ $key ] = $this->sanitize_level_post_types( $value );
+				}
+			}
+		}
+
+		return $levels;
+	}
+
+	/**
+	 * Sanitize level post types
+	 *
+	 * @param array $post_types The post types to sanitize.
+	 */
+	public function sanitize_level_post_types( $post_types ) {
+		foreach ( $post_types as $i => $rules ) {
+			foreach ( $rules as $key => $rule ) {
+				$post_types[ $i ][ $key ] = sanitize_text_field( $rule );
+			}
+		}
+
+		return $post_types;
+	}
+
+	/**
+	 * Sanitize restriction settings
+	 *
+	 * @param array $restrictions restrictions settings.
+	 * @return array
+	 */
+	public function sanitize_restrictions( $restrictions ) {
+		foreach ( $restrictions as $i => $restriction ) {
+
+			foreach ( $restriction as $key => $value ) {
+
+				$restrictions[ $i ] [ $key ] = array_map( 'sanitize_text_field', $value );
+
+			}
+		}
+
+		return $restrictions;
+	}
 }
